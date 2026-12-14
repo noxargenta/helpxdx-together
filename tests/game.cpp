@@ -1215,6 +1215,150 @@ void prepareTransitions() {
     approvalReceived();
 }
 
+void backgroundMenus() {
+    auto advance = [](unsigned frames) {
+        for (unsigned i = 0; i < frames; ++i) {
+            step(100);
+            keyboardUpdated(keyboard);
+        }
+    };
+    auto populate = [&] {
+        idlePair();
+        // The first eight names and final row come from the 0.1.10 reports.
+        // Fill the unreported rows with distinct synthetic menu and HUD objects.
+        unsigned slot = 2;
+        for (auto type : {"uGUIStartMenu", "uGUIItemMakeList", "uGUIItemPouch", "uGUIMenuOption",
+                          "uGUIItemReplace", "uGUIRingMenu", "uGUIBoxItemReplace", "uGUIBoxItemSell"})
+            addWindow(slot++, type);
+        for (; slot < 42; ++slot) addWindow(slot, "uGUIEquipBox");
+        addWindow(42, "uGUIEquipWeaponUpgradeEm117");
+        for (slot = 43; slot < 190; ++slot) addWindow(slot, "uGUIHudItemBase");
+        advance(50);
+        REQUIRE(residentBeforeOffer().window == object);
+    };
+    sos.number = 1401;
+    set(definition, 0x30, sos.number);
+    for (unsigned zone : {302u, 306u}) {
+        const auto before = joins;
+        set(singleton(area), 0xD328, zone);
+        populate();
+        command(Command::Status);
+        step();
+        REQUIRE(logged("stage=idle menu=clear") && logged("rows=190 capacity=256"));
+        REQUIRE(logged("menu_sample=41") && logged("closeable_rows=41 closeable_b8=41 background=41 active=0 uncertain=0"));
+        REQUIRE(messages.back().find("空闲") != std::string::npos);
+        announce(1);
+        freshRoom = false;
+        step(50);
+        freshRoom = true;
+        step(200);
+        REQUIRE(logged("room members=1 capacity=4") && logged("wait_ms=250"));
+        REQUIRE(logged("native submit checks passed") && logged("native selecting quest") &&
+                logged("native selection confirmed") && logged("native room request returned queued=1"));
+        dispatched(before + 1);
+        approvalReceived();
+        advance(5);
+        REQUIRE(logged("result=standby") && !requestPending());
+        REQUIRE(joins == before + 1 && accepts == joins && !backPulseCount());
+        std::printf("area=%u quest=1401 menus=41 callback_ms=250 back_pulses=0 joins=1 simulated_standby=1\n", zone);
+    }
+
+    // The open menu is in the middle, with many idle rows following it.
+    populate();
+    const auto active = at<Address>(base, 0x9000 + 20 * sizeof(Address));
+    set(active, 0x14, 0x1Bu);
+    announce(2);
+    const auto baseline = residentBeforeOffer();
+    MenuDetail target{};
+    REQUIRE(menuState(manager, &target, &baseline) == Menu::Back && target.object == active);
+    REQUIRE(logged("background=40 active=1 uncertain=0"));
+    REQUIRE(logged("closeable window uGUIEquipBox flags=1B param=8 rno=0 state=active"));
+    advance(1);
+    REQUIRE(joins == 2 && backPulseCount() == 1);
+    set(active, 0x14, 0xBu);
+    advance(3);
+    dispatched(3);
+    approvalReceived();
+    REQUIRE(!requestPending() && backPulseCount() == 1);
+
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        populate();
+        announce(2);
+        if (scenario < 2) {
+            // Add a B/8/0 menu, or replace one with a distinct instance of the
+            // same type. Keep the replacement's vtable and row count unchanged.
+            const auto other = object + 43 * 0x300;
+            set(other, 0, at<Address>(active));
+            if (scenario == 1) {
+                set(base, 0x9000 + 20 * sizeof(Address), other);
+                set<Address>(base, 0x9000 + 43 * sizeof(Address), 0);
+            }
+        } else {
+            // Active save or standby must suppress even a genuine Back target.
+            set(active, 0x14, 0x1Bu);
+            set(scenario == 2 ? object : at<Address>(base, 0x9008), 0x14, 0x1Bu);
+        }
+        advance(101);
+        REQUIRE(joins == 3 && accepts == 3 && !requestPending() && backPulseCount() == 1);
+        if (scenario < 2) REQUIRE(logged("state=unseen") && logged("uncertain=1"));
+    }
+}
+
+void menuIdentity() {
+    auto advance = [](unsigned frames) {
+        for (unsigned i = 0; i < frames; ++i) {
+            step(100);
+            keyboardUpdated(keyboard);
+        }
+    };
+    idlePair();
+    const auto first = addWindow(2, "uGUIStartMenu");
+    const auto kitchen = addWindow(3, "uGUIKitchen01", 0x1Bu);
+    set(base, 0x9020, first);  // A second registration of the first object.
+    advance(20);
+    set(base, 0x9010, kitchen);
+    set(base, 0x9018, first);
+    advance(21);
+    auto baseline = residentBeforeOffer();
+    REQUIRE(baseline.window && baseline.menuCount == 2);
+    // Opening a menu before the offer must not interfere with sampling.
+    announce(1);
+    step(100);
+    REQUIRE(!joins && logged("closing menu uGUIKitchen01"));
+    set(kitchen, 0x14, 0xBu);
+    keyboardUpdated(keyboard);
+    REQUIRE(!backPulseCount()); // Returned to idle before input was delivered.
+    advance(1);
+    dispatched(1);
+    approvalReceived();
+    REQUIRE(!requestPending() && !backPulseCount());
+
+    // A changed type at the same address, another RNO, or an unsupported B
+    // variant must not inherit a known menu's background status.
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        idlePair();
+        addWindow(2, "uGUIStartMenu");
+        addWindow(3, "uGUIKitchen01");
+        advance(scenario == 3 ? 10 : 45);
+        announce(1);
+        if (scenario == 0) set(first, 0, at<Address>(kitchen));
+        if (scenario == 1) set(first, 8, 123u);
+        if (scenario == 2) set(first, 0x0C, 4u);
+        advance(102);
+        REQUIRE(joins == 1 && !backPulseCount() && logged("local check timeout"));
+        if (!scenario) REQUIRE(logged("state=unseen"));
+        if (scenario == 1 || scenario == 2) REQUIRE(logged("state=unknown"));
+        if (scenario == 3) REQUIRE(logged("state=unsampled"));
+    }
+    idlePair();
+    for (unsigned i = 2; i < Resident::menuLimit + 3; ++i) addWindow(i, "uGUIEquipBox");
+    advance(45);
+    REQUIRE(!residentBeforeOffer().window);
+    announce(1);
+    advance(101);
+    REQUIRE(joins == 1 && !backPulseCount() && logged("reason=too_many_menus"));
+}
+
 void roomIdentity() {
     auto cached = [](Hunt other) {
         const Hunt original = sos;
@@ -1473,6 +1617,8 @@ int main(int argc, char** argv) {
     versionGuards();
     initialize();
     if (argc == 2 && std::strcmp(argv[1], "idle-prepare") == 0) { idlePrepare(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "background-menus") == 0) { backgroundMenus(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "menu-identity") == 0) { menuIdentity(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "prepare-transitions") == 0) { prepareTransitions(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "room-identity") == 0) { roomIdentity(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "changing-state") == 0) { changingState(); return 0; }

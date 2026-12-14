@@ -236,6 +236,8 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
         logHunt(hunt, "native submit stopped - %s", reason);
         return false;
     }
+    logHunt(hunt, "native submit checks passed category=%d members=%u capacity=%u",
+            row.category, record.members(), record.capacity());
     pending.outcome.store(0);
     if (!fn<Subscribe>(onJoined)(net, &pending, &joined)) {
         logHunt(hunt, "native join listeners busy");
@@ -247,12 +249,15 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
     pending.q = q;
     pending.hunt = hunt;
     pending.time = tickMs();
+    logHunt(hunt, "native selecting quest category=%d", row.category);
     if (!selectQuest(q, hunt.number)) {
-        logHunt(hunt, "native selection did not enter standby category=%d", row.category);
+        logHunt(hunt, "native selection did not enter standby category=%d quest_state=%d number_match=%d",
+                row.category, at<int>(q, 0x54), currentNumber(q) == hunt.number);
         release(net);
         return false;
     }
 
+    logHunt(hunt, "native selection confirmed - requesting SOS room");
     // Same SOS state and by-ID request as the nonzero room branch at 0x1B032C1.
     set<Byte>(net, 0x5837A2, 1);
     fn<Toggle>(markRescue)(net, true);
@@ -265,6 +270,7 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
         logHunt(hunt, "native join not queued category=%d rollback=1", row.category);
         return false;
     }
+    logHunt(hunt, "native room request returned queued=1");
     set<Byte>(net, 0x5837C9, 1);
     fn<void (*)(Address)>(afterRequest)(q);
     logHunt(hunt, "native SOS join queued category=%d elapsed_ms=%llu", row.category,

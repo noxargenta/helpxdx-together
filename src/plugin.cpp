@@ -170,7 +170,7 @@ DWORD WINAPI initialize(void*) {
     HMODULE pinned{};
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                             reinterpret_cast<LPCWSTR>(self), &pinned)) return 0;
-    log("helpxdx-together 0.1.10-test - checking 15.23.00");
+    log("helpxdx-together 0.1.11-test - checking 15.23.00");
     const auto initTime = tickMs();
     // Do not patch while a loader is still updating the interfaces. All retries
     // happen before any hook is enabled, on the initialization thread only.

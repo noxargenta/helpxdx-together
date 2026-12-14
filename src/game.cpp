@@ -173,7 +173,7 @@ void showStatus(const Party& party, Address net, Address q, Address manager, Ms 
         state == Menu::Wait ? "等待窗口状态确认" : state == Menu::Back ? "有菜单开启" :
         checking ? "正在核对救援" : "空闲";
     char text[256]{};
-    std::snprintf(text, sizeof(text), "[helpxdx-together] 0.1.10 %s，%s，%s。已记录诊断。",
+    std::snprintf(text, sizeof(text), "[helpxdx-together] 0.1.11 %s，%s，%s。已记录诊断。",
                   follower.enabled() ? "已开启" : "已关闭", role, info);
     fn<void (*)(Address, const char*, float, int, bool)>(localMessage)(
         singleton(chat), text, 0.0f, -1, true);
@@ -181,10 +181,11 @@ void showStatus(const Party& party, Address net, Address q, Address manager, Ms 
     logHunt(hunt, "manual status enabled=%d role=%s stage=%s menu=%s", follower.enabled(),
             !party.valid() ? "unconfirmed" : party.isHost() ? "leader" : "follower",
             checking ? "inspecting" : follower.stage() == Stage::Submitted ? "submitted" : "idle",
+            party.isHost() ? "not_applicable" :
             state == Menu::Wait ? "wait" : state == Menu::Back ? "back" : "clear");
     reportReadiness(hunt, s, "hunter snapshot");
     logObservation(hunt, tick, accepted);
-    logMenuSnapshot(hunt, manager);
+    logMenuSnapshot(hunt, manager, accepted ? &baseline : nullptr);
 }
 
 std::optional<QuestRecord> readTarget(Id room, bool diagnose = false) {
@@ -285,6 +286,7 @@ Check inspect(Address q, Hunt target, Ms tick) {
     const auto record = fresh ? readTarget(target.room, true) : std::nullopt;
     const auto state = record ? record->verify(target) : Check::Unavailable;
     if (state == Check::Unavailable) {
+        cancelBack();
         const bool differentStart = record && record->number() == target.number &&
                                     record->start() != target.started;
         if (differentStart) {
@@ -296,7 +298,6 @@ Check inspect(Address q, Hunt target, Ms tick) {
             lookup.startChanged = true;
             lookup.received = 0;
             lookup.allowed = false;
-            cancelBack();
         } else if (record) {
             traceCheck(record->number() != target.number ? "quest number changed" :
                        "invalid room members or quest fields");
@@ -351,10 +352,13 @@ Check inspect(Address q, Hunt target, Ms tick) {
         traceCheck("closing menu", &detail);
         return Check::Menu;
     case Menu::Wait:
+        cancelBack();
         if (protectionChanged(detail)) return Check::Pending;
         traceCheck(detail.name.empty() ? "GUI list unavailable" : "waiting for window", &detail);
         return Check::Pending;
-    case Menu::None: break;
+    case Menu::None:
+        cancelBack();
+        break;
     }
     // Refresh only when we can submit. A slow but valid callback must not
     // immediately invalidate itself by being older than its request timestamp.
@@ -386,8 +390,10 @@ bool confirm(const Party& party, Hunt hunt, Address net, Address q) {
     }
     const auto verified = readTarget(hunt.room, true);
     if (!verified) return false;
-    if (menuState(singleton(gui), nullptr, &lookup.resident) != Menu::None) {
-        traceCheck("window opened before submit");
+    MenuDetail detail{};
+    if (menuState(singleton(gui), &detail, &lookup.resident) != Menu::None) {
+        traceCheck("window opened before submit", &detail);
+        logMenuSnapshot(hunt, singleton(gui), &lookup.resident);
         return false;
     }
     const bool ok = submit(net, q, hunt, *verified, lookup.resident);
@@ -639,7 +645,7 @@ void update() {
                 frame.transient ? local.reason() : lookup.deferred ? "waiting_to_refresh" :
                 lookup.lastReason[0] ? lookup.lastReason : "pending");
         reportReadiness(target, local, "hunter snapshot");
-        logMenuSnapshot(target, manager);
+        logMenuSnapshot(target, manager, &lookup.resident);
     }
     // A consumed broadcast can remain visible while the player is already idle.
     // Do not use the first frame of a new offer to establish the baseline.
@@ -665,7 +671,7 @@ void update() {
                 logHunt(target, "SOS stopped - local check timeout last=%s",
                         frame.transient ? local.reason() : lookup.lastReason[0] ? lookup.lastReason : "pending");
                 reportReadiness(target, local, "hunter at timeout");
-                logMenuSnapshot(target, manager);
+                logMenuSnapshot(target, manager, &lookup.resident);
             }
             else logHunt(target, "SOS stopped - leader offer replaced");
         }
@@ -695,7 +701,7 @@ void update() {
         }
         reportReadiness(step.hunt, local, lookup.deferred ? "hunter wait" : "hunter ready");
         logObservation(step.hunt, tick, lookup.resident.window != 0);
-        logMenuSnapshot(step.hunt, manager);
+        logMenuSnapshot(step.hunt, manager, &lookup.resident);
         if (lookup.resident.window) {
             logHunt(step.hunt, "SOS check - stable save UI observed before offer");
             if (lookup.resident.prepare)

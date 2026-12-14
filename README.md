@@ -1,8 +1,8 @@
-# helpxdx-together 0.1.10-test
+# helpxdx-together 0.1.11-test
 
-适用于 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。本版修正空闲时常驻待命窗口阻塞接取的问题，并在救援起算字段暂时不一致时有限重查。已通过离线测试，尚未验证本版实机联机接取。
+适用于 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。本版修正了空闲时把常驻菜单当作打开窗口、重复返回并等待超时的问题。新增接取过程的分步日志。已通过离线测试，尚未验证本版实机联机接取。
 
-所长和所有跟随的队员都安装同一份 ZIP。更新后看 `nativePC\plugins\helpxdx-together.log` 最后一次启动行，确认有 `helpxdx-together 0.1.10-test`。日志会追加，旧版记录会保留。
+所长和所有跟随的队员都安装同一份 ZIP。更新后看 `nativePC\plugins\helpxdx-together.log` 最后一次启动行，确认有 `helpxdx-together 0.1.11-test`。日志会追加，旧版记录会保留。
 
 ## 本轮测试
 
@@ -17,6 +17,12 @@
 在所长日志找到 `host published SOS` 前面的 `sos=` 和八位编号，在每名队员的本轮日志中搜索同一编号。再核对 `quest=` 任务号和测试时间。各电脑的时钟可能有偏差，各阶段的毫秒耗时在本机计算。若某位队员没有对应编号，保留他从启动到测试结束的日志，便于排查集会所身份和信号接收。
 
 出现 `native SOS join queued` 表示已提交，出现 `result=standby` 表示已确认待命。若失败，请把各自的日志副本按“所长、队员1、队员2”命名后一起提供。不需要发送存档。日志保存在本机，插件不会自动上传日志，也不记录 Steam ID、完整房间号、聊天正文、玩家名、存档路径或内容。
+
+## 空闲时仍然提示有菜单开启
+
+0.1.10 的两份记录中，空闲时游戏都登记了 41 个普通菜单对象，旧版持续尝试退出列表最后一个。新版在接收信号前记录同一角色、区域及集会所中稳定的普通菜单实例和类型。符合样本的 `flags=B param=8 rno=0` 对象按后台菜单处理，不触发返回。活动菜单仍会尝试退出。遇到新出现、已替换或无法判断的 B 状态则等待。该判断基于现有观测，仍有误判可能。
+
+队员执行 `/helpxdx status` 后，优先看日志的 `role=follower stage=idle menu=clear`。若界面与前次相同，可能看到 `background=41 active=0 uncertain=0`。具体数量会随游戏界面变化。所长无需队员侧采样，状态日志会显示 `menu=not_applicable`。
 
 ## 旧版卡在待命窗口或救援起算时间检查时
 
@@ -81,7 +87,9 @@
 | `offer skipped`、`hunter busy` | 跳过已有或重复的信号、正在处理其他跟随，或者当前角色忙碌 |
 | `manual status`、`hunter snapshot` | 手动状态和角色检查结果。`quest_room` 是任务房间连接状态，`quest_flag` 和 `net_state` 为原版字段值，具体含义仍待实测 |
 | `hunter wait`、`hunter ready after wait` | 暂时等待的原因、恢复时已等待的毫秒数。若一直没恢复请保留 `hunter at timeout` |
-| `menu snapshot`、`protected window`、`closeable window` | 保存对象数、重复项、待命窗口、静默项和普通菜单。受保护窗口和可退出菜单各列出最多 8 条，`truncated=1` 表明还有其他项 |
+| `menu snapshot`、`protected window`、`closeable window` | 列出最多 8 个受保护窗口、4 个活动菜单及 4 个待确认菜单。`truncated=1` 表明还有其他项。后台菜单只报数量 |
+| `menu_sample`、`background`、`active`、`uncertain` | 采样中的不同普通菜单实例数、当前后台行数、可尝试退出的菜单行数、需要等待的菜单行数。最后三项只用于判断队员端状态 |
+| `state=unseen`、`state=unsampled`、`state=unknown` | 先前样本不包含当前实例、未取得可用样本、菜单字段与已知空闲特征不符 |
 | `state=idle_candidate`、`prepare_sample=1`、`accepted=1` | 依次表示发现符合空闲特征的待命对象、该对象进入采样、已取得稳定样本。还要看队员的 `menu=clear` 及后续检查 |
 | `prepare state changed`、`prepare_changed=1` | 待命对象或状态变化，本次不会提交 |
 | `host room snapshot`、`follower room snapshot` | 所长待命时的缓存和队员失配或恢复时的场次记录。`observed_sos` 是用于对照的短编号，`start=changed` 表示起算字段不同，`zero` 表示零值，`match` 表示该字段匹配。所长缓存缺失会记录 `missing` |
@@ -100,7 +108,9 @@
 | `refreshing after wait`、`room refreshed` | 菜单退出时原数据较旧，正在重新请求或已刷新 |
 | `SOS inspection finished` | `elapsed_ms` 为检查耗时，`queries` 为查询次数，`back_requests` 为尝试返回次数，`back_pulses` 为写入游戏键盘状态的次数。游戏是否实际关闭窗口需结合后续日志判断 |
 | `SOS stopped - local check timeout` | 本地等待已到 10 秒。查看上一条 SOS check 定位卡点 |
-| `native SOS join queued` | 队员已提交加入请求，仍需等游戏确认 |
+| `native submit checks passed`、`native selecting quest` | 提交前复核通过，随后准备调用原版选取任务 |
+| `native selection confirmed`、`native room request returned queued=1` | 本地选取成功、原版房间请求已接受排队。仍需等游戏审批 |
+| `native SOS join queued` | 队员已走完提交步骤，仍需等游戏确认 |
 | `native join callback`、`native join waiting` | 原版回调、审批和等待状态。原始 `code` 的具体含义可能未知，需结合最终结果 |
 | `native standby confirmed`、`result=standby` | 已确认进入同一场待命，玩家自行决定出发或取消 |
 | `follow outcome` | 后缀 04 已有任务或忙碌，05 过期，06 满员，07 失败，08 待命，09 无法核验或资格不符 |
