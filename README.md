@@ -21,9 +21,9 @@
 
 <p align="center"><sub>实机画面 · 一人已在任务中，两名队友正在据点待命。</sub></p>
 
-## 安装
+## <img src="docs/icons/install.svg" width="28" height="24" align="top" alt="">安装
 
-> [!CAUTION]
+> [!IMPORTANT]
 > **集会所所长和想跟随的队员都要安装并开启模组。**
 >
 > 发出救难信号的猎人和不参与跟随的队员无需安装。
@@ -41,7 +41,7 @@ Monster Hunter World/
         └── helpxdx-together.dll
 ```
 
-## 一起响应救援
+## <img src="docs/icons/party.svg" width="28" height="24" align="top" alt="">一起响应救援
 
 1. **队员** 先进入所长的集会所，在据点保持**无任务状态**，等保存图标消失。
 2. **所长** 在「响应救难信号」里选择一场空位足够的任务。加入后**先在据点待命**，等队友看到名单。
@@ -52,11 +52,11 @@ Monster Hunter World/
 
 普通集会所任务不会触发跟随。已有任务会保留，取消后不会被同一次邀请拉回。能否加入还取决于参加条件和任务发布者的审批。
 
-## 聊天指令
+## <img src="docs/icons/chat.svg" width="28" height="24" align="top" alt="">聊天指令
 
 **每次启动游戏默认开启。** 指令在本人聊天栏输入，紫色回复仅自己可见。
 
-> [!CAUTION]
+> [!IMPORTANT]
 > **调整配装前，先输入 `/helpxdx off`。** 跟随时插件会尝试退出用餐、道具箱和装备等菜单，尚未确认的修改可能丢失。准备好后输入 `/helpxdx on` 恢复跟随。
 
 | 指令 | 作用 |
@@ -67,7 +67,7 @@ Monster Hunter World/
 | `/helpxdx reset` | 进房超时后，按提示放弃这次尚未进房的请求 |
 | `/helpxdx cancel` | 已进房但待命面板未出现时，按提示取消这次跟随 |
 
-## 常见问题
+## <img src="docs/icons/help.svg" width="28" height="24" align="top" alt="">常见问题
 
 **所长已经接取，我没有跟上？**
 
@@ -84,7 +84,7 @@ Monster Hunter World/
 
 查看左侧名单，按原版流程确认出发。正常待命时也可以用游戏菜单取消。
 
-> [!CAUTION]
+> [!WARNING]
 > **进房延迟时仍有可能加入成功。** 可以继续等，超时不会自动退队。只有当你决定放弃本次跟随，且插件明确提示可以操作时，才按提示输入 `/helpxdx reset` 或 `/helpxdx cancel`。
 
 **没有紫色提示，或仍无法加入？**
@@ -99,7 +99,7 @@ Monster Hunter World/
 
 **欢迎二次开发和创作。** 本项目的原创代码和文档采用 [MIT License](LICENSE)，允许修改、合并和再发布。
 
-> [!CAUTION]
+> [!IMPORTANT]
 > 分发本项目或包含其重要部分的衍生作品时，请保留原版权声明和许可声明。最简单的做法是随作品附上完整的 `LICENSE` 文件。
 
 第三方依赖沿用各自的许可证。游戏画面及素材的权利归各自权利人所有。
