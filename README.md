@@ -90,6 +90,15 @@ Monster Hunter World/
 
 退出游戏后删除 `nativePC\plugins\helpxdx-together.dll` 即可。同名日志可自行删除，保留其他模组和加载器。
 
+## 开源许可
+
+**欢迎二次开发和创作。** 本项目的原创代码和文档采用 [MIT License](LICENSE)，允许修改、合并、再发布和商业使用。
+
+> [!IMPORTANT]
+> 分发本项目或包含其重要部分的衍生作品时，请保留原版权声明和许可声明。最简单的做法是随作品附上完整的 `LICENSE` 文件。
+
+第三方依赖沿用各自的许可证。游戏画面及素材的权利归各自权利人所有。
+
 ---
 
 [发行记录](https://github.com/noxargenta/helpxdx-together/releases) · [实现原理、构建方法与第三方许可](https://github.com/noxargenta/helpxdx-together/blob/v1.0/docs/implementation.md)
