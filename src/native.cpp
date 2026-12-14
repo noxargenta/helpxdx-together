@@ -190,9 +190,9 @@ bool eligible(Address q, const QuestRecord& record) {
     return result;
 }
 
-bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record) {
+bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident) {
     if (!idle(net, q) || record.verify(hunt) != Check::Ready || !eligible(q, record) ||
-        !idle(net, q)) return false;
+        !idle(net, q) || menuState(singleton(gui), nullptr, &resident) != Menu::None) return false;
     pending.outcome.store(0);
     if (!fn<Subscribe>(onJoined)(net, &pending, &joined)) {
         log("native join listeners busy");

@@ -45,6 +45,7 @@ using Callback = void (*)(void*, bool, BYTE);
 void* who{};
 Callback cb{};
 std::string blob;
+SaveStamp simulatedStamp{7000, 100000};
 
 Seconds secondsNow() { return static_cast<Seconds>(clockMs / 1000); }
 void step(Ms delta = 60) {
@@ -630,6 +631,117 @@ void inactiveMenus() {
     }
 }
 
+void residentWindow() {
+    partyView = member;
+    auto normalWindow = [] {
+        menu("uGUICommonSaveLoad");
+        set(object, 0x14, 0xBu);
+        set(object, 0x0C, 8u);
+        set(object, 8, 1u);
+    };
+    auto townWait = [] {
+        for (unsigned i = 0; i < 60; ++i) step(100);
+    };
+    for (unsigned round = 1; round <= 2; ++round) {
+        resetHunter();
+        normalWindow();
+        townWait();
+        diagnostics.clear();
+        auto start = clockMs;
+        announce(2);
+        freshRoom = false;
+        step(100);
+        freshRoom = true;
+        for (int i = 0; i < 99 && joins < round; ++i) step(100);
+        std::printf("B/8 round=%u ms=%llu joins=%u backs=%u timeout=%d\n", round,
+                    static_cast<unsigned long long>(clockMs - start), joins, backPulseCount(),
+                    logged("local check timeout"));
+        REQUIRE(logged("room matched") && logged("eligibility passed"));
+        REQUIRE(!logged("local check timeout") && backPulseCount() == 0);
+        REQUIRE(logged("stable save UI observed before offer") && logged("native SOS join queued"));
+        dispatched(round);
+        approvalReceived();
+        REQUIRE(!requestPending());
+    }
+}
+
+void saveTransitions() {
+    partyView = member;
+    auto saveWindow = [] {
+        menu("uGUICommonSaveLoad");
+        set(object, 0x14, 0xBu);
+        set(object, 0x0C, 8u);
+        set(object, 8, 1u);
+    };
+    auto wait = [](unsigned frames) {
+        for (unsigned i = 0; i < frames; ++i) {
+            step(100);
+            keyboardUpdated(keyboard);
+        }
+    };
+    for (unsigned test = 0; test < 10; ++test) {
+        resetHunter();
+        broadcast.reset();
+        observeMenus({}, 0, clockMs);
+        diagnostics.clear();
+        simulatedStamp = {7500, 100000};
+        if (test != 0) saveWindow();
+        if (test == 1) simulatedStamp = {};
+        wait(test == 2 ? 12 : 40);
+        if (test == 0) saveWindow();
+        if (test == 3) step(1200);
+        announce(2);
+        if (test == 4) ++simulatedStamp.modified;
+        if (test == 5) ++simulatedStamp.size;
+        if (test == 6) set(object, 8, 2u);
+        if (test == 7) set(object, 0x14, 3u);
+        if (test == 8) menu("uGUIQuestPrepare");
+        if (test == 9) set(manager, 0x13FD0, object + 0x50);
+        wait(2);
+        if (test == 6) set(object, 8, 1u); // Cannot restore trust mid-offer.
+        wait(98);
+        REQUIRE(joins == 0 && accepts == 0 && backPulseCount() == 0);
+        REQUIRE(logged("local check timeout"));
+        if (test < 4) REQUIRE(logged("no stable save UI before offer"));
+        else if (test != 8) REQUIRE(logged("save state changed"));
+        if (test == 1) REQUIRE(logged("save metadata unavailable"));
+        if (test == 4 || test == 5) REQUIRE(logged("save metadata changed"));
+        set(manager, 0x13FD0, object);
+    }
+    // A stable resident must never hide a second protected window.
+    broadcast.reset();
+    saveWindow();
+    wait(50);
+    auto baseline = residentBeforeOffer();
+    REQUIRE(baseline.window == object);
+    const auto second = object + 0x300;
+    set(base, 0x9008, second);
+    set(manager, 0x268, 2u);
+    set(manager, 0x26C, 2u);
+    const auto table = base + 0x3219D08;
+    const auto getter = base + 0x10C68F0;
+    const auto dti = base + 0x4F8EC20;
+    const auto str = base + 0x3219CE0;
+    set(second, 0, table);
+    set(second, 0x14, 3u);
+    set(table, 0x20, getter);
+    set(getter, 0, 0x05058D48u);
+    set(getter, 3, static_cast<int>(dti - getter - 7));
+    set<BYTE>(getter, 7, 0xC3);
+    set(dti, 8, str);
+    for (const char* name : {"uGUIQuestPrepare", "uGUICommonSaveLoad"}) {
+        strcpy_s(reinterpret_cast<char*>(str), 80, name);
+        REQUIRE(menuState(manager, nullptr, &baseline) == Menu::Wait);
+    }
+    strcpy_s(reinterpret_cast<char*>(str), 80, "uGUIKitchen01");
+    REQUIRE(menuState(manager, nullptr, &baseline) == Menu::Back);
+    requestBack(baseline);
+    ++simulatedStamp.modified;
+    keyboardUpdated(keyboard);
+    REQUIRE(backPulseCount() == 0);
+    REQUIRE(menuState(manager, nullptr, &baseline) == Menu::Wait);
+}
+
 void reducedInterfaces() {
     features = {false, false, false, false, false};
     partyView = member;
@@ -708,6 +820,10 @@ std::string_view Steam::field(Id room, const char* key) const noexcept {
 
 namespace together::mhw {
 Ms tickMs() noexcept { return clockMs; }
+SaveStamp saveStamp(Id me) noexcept {
+    REQUIRE(me == member.me);
+    return simulatedStamp;
+}
 void log(const char* text, std::uint32_t) noexcept { diagnostics.emplace_back(text); }
 Address simulatedFunction(Address rva) noexcept {
 #define ROUTE(key, ...) case key: return reinterpret_cast<Address>(+[] __VA_ARGS__)
@@ -808,6 +924,14 @@ Address simulatedFunction(Address rva) noexcept {
 int main(int argc, char** argv) {
     versionGuards();
     initialize();
+    if (argc == 2 && std::strcmp(argv[1], "save-transitions") == 0) {
+        saveTransitions();
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "resident") == 0) {
+        residentWindow();
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "reduced") == 0) {
         reducedInterfaces();
         return 0;

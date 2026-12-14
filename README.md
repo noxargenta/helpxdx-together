@@ -1,8 +1,14 @@
-# helpxdx-together 0.1.6-test
+# helpxdx-together 0.1.7-test
 
-适用于 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。本版支持主更新入口被部分插件共用的情况，保留 QuestLoader 兼容处理。已通过离线测试，尚未验证本版在各类真实插件组合中的加载和联机接取。
+适用于 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。本版调整队员识别常驻保存窗口的方式，保留主更新入口和 QuestLoader 兼容处理。已通过离线测试，尚未验证本版实机联机接取。
 
-更新后先看 `nativePC\plugins\helpxdx-together.log` 最后一次启动行，确认有 `helpxdx-together 0.1.6-test`。日志会追加，旧版记录会保留。首次联机复测时让队员在据点空闲、无任务、不开菜单，所长加入一场有足够空位的 SOS 后先等 15 秒再出发。
+更新后看 `nativePC\plugins\helpxdx-together.log` 最后一次启动行，确认有 `helpxdx-together 0.1.7-test`。日志会追加，旧版记录会保留。所长可暂时沿用 0.1.6。首次复测时队员在同一集会所的据点空闲至少 5 秒，无任务、不开菜单。等保存图标消失后再试。所长加入有足够空位的新 SOS，先等 15 秒再出发。
+
+## 旧版在 uGUICommonSaveLoad 等待 10 秒时
+
+队员在收到所长信号前会观察窗口。若同一 `flags=B param=8` 对象持续稳定至少 3 秒，角色、区域、窗口状态和存档文件信息都保持一致，插件会将它视为常驻对象，继续检查其他窗口。每次请求、返回或提交仍受原有任务和窗口检查限制。新出现的保存窗口不会靠等待时间自动获得放行。
+
+插件从 Steam 客户端安装目录定位当前账号的 `SAVEDATA1000`，仅查询文件大小和修改时间，不读取内容，不写入存档。文件信息不可用时无法确认常驻状态。窗口与文件信息只能辅助判断，可能漏掉刚开始或尚未落盘的保存操作。建议备份存档，并避免在保存过程中测试。
 
 ## 旧版在 0x01AF2B60 停用时
 
@@ -51,6 +57,10 @@
 | `waiting for ...`、`Steam matchmaking exports unavailable` | 还在等待 Steam 库、接口、用户或时间，每 5 秒重试 |
 | `host selected SOS`、`host published SOS` | 所长已选择 SOS，后者说明已请求 Steam 写入场次 |
 | `checking exact SOS room` | 队员已收到所长场次，正在查验 |
+| `stable save UI observed before offer` | 收到信号前已观察到稳定的常驻候选窗口，提交前会再核对 |
+| `no stable save UI before offer` | 未能确认常驻窗口。如果没有保存窗口，跟随可正常继续 |
+| `save metadata unavailable` 或 `save observation too short or changed` | 存档文件信息不可用，或信号发出前空闲状态没有稳定足够时间 |
+| `save state changed` | 窗口、角色、区域或存档文件信息发生变化，本次不会提交 |
 | `SOS check - waiting for room callback` | 正在等 Steam 返回对应救援场次，若后续有 room matched 即已通过 |
 | `SOS check - room matched`、`eligibility passed` | 匹配到场次、通过本地资格预检 |
 | `waiting for window`、`closing menu` 或 `GUI list unavailable` | 正在等待窗口、尝试退出菜单或暂时无法读取界面列表 |

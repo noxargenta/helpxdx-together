@@ -23,7 +23,6 @@ unsigned currentNumber(Address q) noexcept;
 bool inTown() noexcept;
 bool idle(Address net, Address q) noexcept;
 bool standby(Address net, Address q, Hunt hunt) noexcept;
-bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record);
 bool eligible(Address q, const QuestRecord& record);
 bool requestFailed(Address net, Address q, Ms now);
 bool requestPending() noexcept;
@@ -32,9 +31,27 @@ struct MenuDetail {
     std::string_view name{};
     unsigned flags{};
     unsigned param{};
+    unsigned rno{};
 };
-Menu menuState(Address manager, MenuDetail* detail = nullptr);
-void requestBack() noexcept;
+struct SaveStamp {
+    Id modified{};
+    Id size{};
+    bool operator==(const SaveStamp&) const = default;
+};
+SaveStamp saveStamp(Id me) noexcept;
+struct Resident {
+    Address manager{}, hunter{}, window{}, widget{};
+    Party party{};
+    unsigned areaId{}, rno{};
+    SaveStamp stamp{};
+    bool operator==(const Resident&) const = default;
+};
+void observeMenus(Party party, Address hunter, Ms tick);
+Resident residentBeforeOffer() noexcept;
+const char* observationReason() noexcept;
+bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident);
+Menu menuState(Address manager, MenuDetail* detail = nullptr, const Resident* resident = nullptr);
+void requestBack(const Resident& resident) noexcept;
 void cancelBack() noexcept;
 unsigned backPulseCount() noexcept;
 void keyboardUpdated(Address keyboard);

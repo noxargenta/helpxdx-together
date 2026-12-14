@@ -58,6 +58,8 @@ struct Lookup {
     bool allowed{};
     bool refreshing{};
     bool querySent{};
+    Resident resident{};
+    bool saveChanged{};
     char lastReason[176]{};
     std::optional<QuestRecord> record{};
 } lookup;
@@ -65,9 +67,9 @@ struct Lookup {
 void traceCheck(const char* reason, const MenuDetail* detail = nullptr) {
     char text[176]{};
     if (detail && !detail->name.empty()) {
-        std::snprintf(text, sizeof(text), "SOS check - %s %.*s flags=%X param=%X", reason,
+        std::snprintf(text, sizeof(text), "SOS check - %s %.*s flags=%X param=%X rno=%X", reason,
                       static_cast<int>(detail->name.size()), detail->name.data(),
-                      detail->flags, detail->param);
+                      detail->flags, detail->param, detail->rno);
     } else {
         std::snprintf(text, sizeof(text), "SOS check - %s", reason);
     }
@@ -183,7 +185,8 @@ Check inspect(Address q, Hunt target, Ms tick) {
         traceCheck("eligibility passed");
     }
     MenuDetail detail{};
-    switch (menuState(singleton(gui), &detail)) {
+    if (lookup.saveChanged) return Check::Pending;
+    switch (menuState(singleton(gui), &detail, &lookup.resident)) {
     case Menu::Back:
         if (!features.keyboard) {
             traceCheck("waiting for manual close", &detail);
@@ -192,6 +195,13 @@ Check inspect(Address q, Hunt target, Ms tick) {
         traceCheck("closing menu", &detail);
         return Check::Menu;
     case Menu::Wait:
+        if (lookup.resident.window && (detail.name == "uGUICommonSaveLoad" ||
+                                       detail.name == "save object changed" ||
+                                       detail.name == "save metadata changed")) {
+            lookup.saveChanged = true;
+            traceCheck("save state changed", &detail);
+            return Check::Pending;
+        }
         traceCheck(detail.name.empty() ? "GUI list unavailable" : "waiting for window", &detail);
         return Check::Pending;
     case Menu::None: break;
@@ -226,11 +236,11 @@ bool confirm(const Party& party, Hunt hunt, Address net, Address q) {
     }
     const auto verified = readTarget(hunt.room, true);
     if (!verified) return false;
-    if (menuState(singleton(gui)) != Menu::None) {
+    if (menuState(singleton(gui), nullptr, &lookup.resident) != Menu::None) {
         traceCheck("window opened before submit");
         return false;
     }
-    const bool ok = submit(net, q, hunt, *verified);
+    const bool ok = submit(net, q, hunt, *verified, lookup.resident);
     if (!ok) traceCheck("native submit declined");
     return ok;
 }
@@ -338,6 +348,7 @@ void update() {
     const auto hunter = pl ? at<Address>(pl, 0x50) : Address{};
     const bool inGame = hunter && q && manager && singleton(chat);
     if (!inGame) {
+        observeMenus({}, 0, tick);
         if (previousInGame) {
             cancelBack();
             leader = {};
@@ -388,6 +399,7 @@ void update() {
     Frame frame{party, now, tick};
     if (follower.enabled() && party.valid() && !party.isHost()) frame.remote = steam.read(party);
     frame.idle = follower.enabled() && party.valid() && !party.isHost() && idle(net, q);
+    if (!frame.idle) observeMenus({}, 0, tick);
     if (follower.stage() == Stage::Inspecting && frame.idle && frame.remote &&
         frame.remote->hunt == target && frame.remote->valid(party, now)) {
         frame.check = inspect(q, target, tick);
@@ -402,6 +414,10 @@ void update() {
     }
     const bool inspecting = follower.stage() == Stage::Inspecting;
     const auto step = follower.update(frame);
+    // A consumed broadcast can remain visible while the player is already idle.
+    // Do not use the first frame of a new offer to establish the baseline.
+    if (frame.idle && !inspecting && follower.stage() == Stage::Idle)
+        observeMenus(party, hunter, tick);
     if (follower.stage() != Stage::Inspecting) cancelBack();
     if (inspecting && follower.stage() != Stage::Inspecting) {
         char summary[160]{};
@@ -425,14 +441,22 @@ void update() {
     switch (step.action) {
     case Action::Inspect:
         lookup = {};
+        lookup.resident = residentBeforeOffer();
+        if (lookup.resident.party != party || lookup.resident.hunter != hunter)
+            lookup.resident = {};
         lookup.began = tick;
         lookup.initialBackCount = backPulseCount();
         request(step.hunt, tick);
         log("checking exact SOS room");
+        if (lookup.resident.window) log("SOS check - stable save UI observed before offer");
+        else {
+            log("SOS check - no stable save UI before offer");
+            log(observationReason());
+        }
         break;
     case Action::CloseMenu:
         ++lookup.backRequests;
-        requestBack();
+        requestBack(lookup.resident);
         break;
     case Action::Join: follower.submitted(confirm(party, step.hunt, net, q)); break;
     default: break;
