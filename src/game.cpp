@@ -21,7 +21,10 @@ struct Event {
     Command cmd{};
     Id hall{};
     Hunt hunt{};
+    unsigned statusId{};
+    Ms receivedAt{};
 };
+std::atomic<unsigned> statusCounter{};
 
 // Hooks can run outside sMhMain::move. Queue value copies, never UI object pointers.
 struct Inbox {
@@ -100,11 +103,11 @@ void traceCheck(const char* reason, const MenuDetail* detail = nullptr) {
 }
 
 bool protectionChanged(const MenuDetail& detail) {
-    if (!lookup.resident.window) return false;
-    if (detail.name == "uGUIQuestPrepare" || detail.name == "prepare object changed")
+    if (detail.name == "uGUIQuestPrepare")
         lookup.prepareChanged = true;
-    else if (detail.name == "uGUICommonSaveLoad" || detail.name == "save object changed" ||
-             detail.name == "save metadata changed") lookup.saveChanged = true;
+    else if (lookup.resident.window && (detail.name == "uGUICommonSaveLoad" ||
+             detail.name == "save object changed" || detail.name == "save metadata changed"))
+        lookup.saveChanged = true;
     else return false;
     cancelBack();
     traceCheck(lookup.prepareChanged ? "prepare state changed" : "save state changed", &detail);
@@ -117,7 +120,7 @@ void message(Notice n, Hunt hunt = {}) {
     char text[368]{};
     const char* body{};
     switch (n) {
-    case Notice::Boot: body = "自动跟随已开启，输入 /helpxdx off 关闭。"; break;
+    case Notice::Boot: body = TOGETHER_VERSION " 自动跟随已开启，输入 /helpxdx off 关闭。"; break;
     case Notice::On: body = "自动跟随已开启。"; break;
     case Notice::Off: body = "自动跟随已关闭，输入 /helpxdx on 开启。"; break;
     case Notice::Busy: body = "已有任务或当前无法接取，已跳过本次救援。"; break;
@@ -159,7 +162,7 @@ void reportReadiness(Hunt hunt, const Readiness& s, const char* phase) {
             s.canWait() && !s.ready());
 }
 
-void showStatus(const Party& party, Address net, Address q, Address manager, Ms tick) {
+void showStatus(const Party& party, Address net, Address q, Address manager, Ms tick, const Event& event) {
     const auto s = readiness(net, q);
     const char* role = !party.valid() ? "未确认集会所" : party.isHost() ? "所长" : "队员";
     const bool checking = follower.stage() == Stage::Inspecting;
@@ -173,19 +176,23 @@ void showStatus(const Party& party, Address net, Address q, Address manager, Ms 
         state == Menu::Wait ? "等待窗口状态确认" : state == Menu::Back ? "有菜单开启" :
         checking ? "正在核对救援" : "空闲";
     char text[256]{};
-    std::snprintf(text, sizeof(text), "[helpxdx-together] 0.1.11 %s，%s，%s。已记录诊断。",
-                  follower.enabled() ? "已开启" : "已关闭", role, info);
-    fn<void (*)(Address, const char*, float, int, bool)>(localMessage)(
-        singleton(chat), text, 0.0f, -1, true);
     const auto hunt = party.isHost() ? leader.target() : follower.target();
-    logHunt(hunt, "manual status enabled=%d role=%s stage=%s menu=%s", follower.enabled(),
+    const auto now = tickMs();
+    logHunt(hunt, "manual status enabled=%d role=%s stage=%s menu=%s id=%u version=%s delay_ms=%llu reason=%s",
+            follower.enabled(),
             !party.valid() ? "unconfirmed" : party.isHost() ? "leader" : "follower",
             checking ? "inspecting" : follower.stage() == Stage::Submitted ? "submitted" : "idle",
             party.isHost() ? "not_applicable" :
-            state == Menu::Wait ? "wait" : state == Menu::Back ? "back" : "clear");
+            state == Menu::Wait ? "wait" : state == Menu::Back ? "back" : "clear",
+            event.statusId, TOGETHER_VERSION,
+            static_cast<unsigned long long>(now >= event.receivedAt ? now - event.receivedAt : 0), s.reason());
     reportReadiness(hunt, s, "hunter snapshot");
     logObservation(hunt, tick, accepted);
-    logMenuSnapshot(hunt, manager, accepted ? &baseline : nullptr);
+    logMenuSnapshot(hunt, manager);
+    std::snprintf(text, sizeof(text), "[helpxdx-together] " TOGETHER_VERSION " %s，%s，%s。诊断 #%u",
+                  follower.enabled() ? "已开启" : "已关闭", role, info, event.statusId);
+    fn<void (*)(Address, const char*, float, int, bool)>(localMessage)(
+        singleton(chat), text, 0.0f, -1, true);
 }
 
 std::optional<QuestRecord> readTarget(Id room, bool diagnose = false) {
@@ -393,7 +400,7 @@ bool confirm(const Party& party, Hunt hunt, Address net, Address q) {
     MenuDetail detail{};
     if (menuState(singleton(gui), &detail, &lookup.resident) != Menu::None) {
         traceCheck("window opened before submit", &detail);
-        logMenuSnapshot(hunt, singleton(gui), &lookup.resident);
+        logMenuSnapshot(hunt, singleton(gui));
         return false;
     }
     const bool ok = submit(net, q, hunt, *verified, lookup.resident);
@@ -453,7 +460,18 @@ Party previousParty{};
 
 void command(Command cmd) {
     if (cmd == Command::Off) cancelBack();
-    inbox.post({cmd, {}, {}});
+    Event event{cmd};
+    if (cmd == Command::Status) {
+        // Record receipt even if the next game update is delayed by a transition.
+        event.statusId = ++statusCounter;
+        event.receivedAt = tickMs();
+        SYSTEMTIME t{};
+        GetLocalTime(&t);
+        logHunt({}, "command=\"/helpxdx status\" id=%u version=%s received_local=%04u-%02u-%02uT%02u:%02u:%02u.%03u",
+                event.statusId, TOGETHER_VERSION, t.wYear, t.wMonth, t.wDay,
+                t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    }
+    inbox.post(event);
 }
 
 void observeSelection(Address net, unsigned index) {
@@ -533,7 +551,7 @@ void update() {
     Event event;
     while (inbox.pop(event)) {
         if (event.cmd == Command::Status) {
-            showStatus(party, net, q, manager, tick);
+            showStatus(party, net, q, manager, tick, event);
             continue;
         }
         if (event.cmd != Command::Other) {
@@ -589,7 +607,7 @@ void update() {
     if (follower.stage() == Stage::Inspecting && frame.remote && follower.tracking(*frame.remote) &&
         frame.remote->valid(party, now) && tick - lookup.began < 10000) {
         // Keep watching the frozen baseline even while waiting for a room callback.
-        if (!lookup.saveChanged && !lookup.prepareChanged && lookup.resident.window &&
+        if (!lookup.saveChanged && !lookup.prepareChanged &&
             (tick - lookup.lastGuard >= 100 || (lookup.deferred && frame.idle))) {
             lookup.lastGuard = tick;
             MenuDetail detail{};
@@ -645,7 +663,7 @@ void update() {
                 frame.transient ? local.reason() : lookup.deferred ? "waiting_to_refresh" :
                 lookup.lastReason[0] ? lookup.lastReason : "pending");
         reportReadiness(target, local, "hunter snapshot");
-        logMenuSnapshot(target, manager, &lookup.resident);
+        logMenuSnapshot(target, manager);
     }
     // A consumed broadcast can remain visible while the player is already idle.
     // Do not use the first frame of a new offer to establish the baseline.
@@ -671,7 +689,7 @@ void update() {
                 logHunt(target, "SOS stopped - local check timeout last=%s",
                         frame.transient ? local.reason() : lookup.lastReason[0] ? lookup.lastReason : "pending");
                 reportReadiness(target, local, "hunter at timeout");
-                logMenuSnapshot(target, manager, &lookup.resident);
+                logMenuSnapshot(target, manager);
             }
             else logHunt(target, "SOS stopped - leader offer replaced");
         }
@@ -701,16 +719,16 @@ void update() {
         }
         reportReadiness(step.hunt, local, lookup.deferred ? "hunter wait" : "hunter ready");
         logObservation(step.hunt, tick, lookup.resident.window != 0);
-        logMenuSnapshot(step.hunt, manager, &lookup.resident);
+        logMenuSnapshot(step.hunt, manager);
         if (lookup.resident.window) {
             logHunt(step.hunt, "SOS check - stable save UI observed before offer");
-            if (lookup.resident.prepare)
-                logHunt(step.hunt, "SOS check - stable idle prepare UI observed before offer");
-            MenuDetail detail{};
-            if (menuState(manager, &detail, &lookup.resident) == Menu::Wait) protectionChanged(detail);
         } else {
             logHunt(step.hunt, "SOS check - no stable save UI before offer");
             logHunt(step.hunt, "%s", observationReason());
+        }
+        {
+            MenuDetail detail{};
+            if (menuState(manager, &detail, &lookup.resident) == Menu::Wait) protectionChanged(detail);
         }
         break;
     case Action::CloseMenu:

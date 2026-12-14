@@ -1,7 +1,6 @@
 #include "game.hpp"
 #include "diagnostics.hpp"
 
-#include <algorithm>
 #include <atomic>
 #include <string_view>
 
@@ -57,64 +56,33 @@ bool sameTown(const Resident& r, Address manager) {
 
 struct MenuScan {
     Resident saves{};
-    MenuDetail unknown{}, prepare{}, back{}, unsettled{};
+    MenuDetail unknown{}, prepare{}, back{};
     unsigned rows{}, capacity{}, saveRows{}, prepareRows{}, duplicates{}, silent{};
     unsigned closeableRows{}, closeableB8{}, backgroundRows{}, activeRows{}, uncertainRows{};
-    bool valid{}, overflow{}, menuOverflow{};
+    bool valid{}, overflow{}, idlePrepare{};
 
     const char* reason() const {
         if (!valid) return "invalid_list";
         if (overflow) return "too_many_save_windows";
         if (!unknown.name.empty()) return "unknown_save_state";
         if (!prepare.name.empty()) return "quest_prepare";
-        if (menuOverflow) return "too_many_menus";
         if (!saves.widget) return "missing_widget";
         if (!saves.count) return "no_resident_save";
         return "ok";
     }
 
-    // Store object and type together so that address reuse with another class
-    // cannot inherit the old object's status. GUI list order is immaterial.
-    static auto menuPosition(const Resident& sample, Address object) {
-        return std::lower_bound(sample.menus.begin(), sample.menus.begin() + sample.menuCount,
-            object, [](const Resident::MenuKey& key, Address value) { return key.object < value; });
-    }
-
-    void rememberMenu(Resident::MenuKey key) {
-        auto& list = saves.menus;
-        auto& count = saves.menuCount;
-        const auto pos = menuPosition(saves, key.object) - list.cbegin();
-        if (pos < count && list[pos] == key) return;
-        if (count == list.size() || (pos < count && list[pos].object == key.object)) {
-            menuOverflow = true;
-            return;
-        }
-        std::move_backward(list.begin() + pos, list.begin() + count, list.begin() + count + 1);
-        list[pos] = key;
-        ++count;
-    }
-
-    void classifyMenu(const MenuDetail& d, const Resident* baseline, const Hunt* report) {
+    // Ordinary B rows are diagnostic only. They must neither reset save
+    // observation nor trigger a key press when a screen is reconstructed.
+    void classifyMenu(const MenuDetail& d, const Hunt* report) {
         if (!(d.flags & 3u)) return;
         ++closeableRows;
-        const bool ordinary = d.param == 8 && !d.rno && (d.flags == 0xB || d.flags == 0x1B);
-        const Resident::MenuKey key{d.object, at<Address>(d.object)};
-        if (ordinary) rememberMenu(key);
-        if (ordinary && d.flags == 0xB) {
+        if (d.flags == 0xB && d.param == 8 && !d.rno) {
             ++closeableB8;
-            if (baseline) {
-                const auto pos = menuPosition(*baseline, key.object);
-                if (pos != baseline->menus.begin() + baseline->menuCount && *pos == key) {
-                    ++backgroundRows;
-                    return;
-                }
-            }
+            ++backgroundRows;
+            return;
         }
-        // B/8/0 was present on all 41 idle rows in both 0.1.10 clients.
-        // A new or ambiguous B object is never an Escape target.
         const bool uncertain = d.flags == 0xB;
         if (uncertain) {
-            if (unsettled.name.empty()) unsettled = d;
             ++uncertainRows;
         } else {
             back = d;
@@ -123,23 +91,16 @@ struct MenuScan {
         if (report && (uncertain ? uncertainRows : activeRows) <= 4)
             logHunt(*report, "closeable window %.*s flags=%X param=%X rno=%X state=%s",
                     static_cast<int>(d.name.size()), d.name.data(), d.flags, d.param, d.rno,
-                    !uncertain ? "active" : !ordinary ? "unknown" : baseline ? "unseen" : "unsampled");
+                    uncertain ? "advisory" : "active");
     }
 
-    // Deduplicate by identity, not by RNO (several instances can have RNO 0).
     const char* addPrepare(const MenuDetail& d) {
-        // Both idle clients had B/8/0. The leader's actual standby had 1B/8/0.
-        // A matching row is only a candidate until the pre-offer sample is checked.
-        if (d.flags != 0xB || d.param != 8 || d.rno != 0 ||
-            (saves.prepare && saves.prepare != d.object)) {
+        // An active or unknown row always wins, even if a later row is idle.
+        if (d.flags != 0xB || d.param != 8 || d.rno != 0) {
             prepare = d;
             return "blocking";
         }
-        if (saves.prepare) {
-            ++duplicates;
-            return "duplicate";
-        }
-        saves.prepare = d.object;
+        idlePrepare = true;
         return "idle_candidate";
     }
 
@@ -171,7 +132,7 @@ struct MenuScan {
 
 // Use one classification for idle sampling, join checks, diagnostics and Back.
 // Never stop at the first save object: another protected window may follow.
-MenuScan scanMenus(Address manager, const Hunt* report = nullptr, const Resident* baseline = nullptr) {
+MenuScan scanMenus(Address manager, const Hunt* report = nullptr) {
     MenuScan scan{};
     if (!manager) return scan;
     scan.rows = at<unsigned>(manager, 0x268);
@@ -181,7 +142,6 @@ MenuScan scanMenus(Address manager, const Hunt* report = nullptr, const Resident
     scan.valid = true;
     scan.saves.manager = manager;
     scan.saves.widget = at<Address>(manager, 0x13FD0);
-    if (baseline && !sameTown(*baseline, manager)) baseline = nullptr;
     for (unsigned i = 0; i < scan.rows; ++i) {
         const auto object = at<Address>(objects, i * sizeof(Address));
         const auto name = typeName(object);
@@ -191,7 +151,7 @@ MenuScan scanMenus(Address manager, const Hunt* report = nullptr, const Resident
         const MenuDetail d{name, at<unsigned>(object, 0x14), at<unsigned>(object, 0x0C),
                            at<unsigned>(object, 8), object};
         if (!save && !prepare) {
-            scan.classifyMenu(d, baseline, report);
+            scan.classifyMenu(d, report);
             continue;
         }
         if (save) ++scan.saveRows;
@@ -219,7 +179,7 @@ Resident candidate(Party party, Address hunter, const char*& reason) {
     auto scan = scanMenus(singleton(gui));
     reason = scan.reason();
     auto& r = scan.saves;
-    if (!scan.valid || !r.widget || !r.count || scan.menuOverflow || !scan.unknown.name.empty() ||
+    if (!scan.valid || !r.widget || !r.count || !scan.unknown.name.empty() ||
         !scan.prepare.name.empty()) return {};
     const auto stage = singleton(area);
     if (!stage) {
@@ -272,28 +232,28 @@ void logObservation(Hunt hunt, Ms now, bool accepted) noexcept {
     const auto gap = observed.samples ? static_cast<long long>(now - observed.last) : -1LL;
     const bool metadata = candidate.stamp.size && candidate.stamp.modified;
     logHunt(hunt,
-        "save observation candidate=%d accepted=%d samples=%u stable_ms=%llu gap_ms=%lld metadata=%s rno=%X resident_count=%u reason=%s prepare_sample=%d menu_sample=%u",
+        "save observation candidate=%d accepted=%d samples=%u stable_ms=%llu gap_ms=%lld metadata=%s rno=%X resident_count=%u reason=%s",
         candidate.window != 0, accepted, observed.samples,
         static_cast<unsigned long long>(observed.last - observed.since), gap,
         !candidate.window ? "not_checked" : metadata ? "available" : "unavailable", candidate.rno,
-        candidate.count, observed.reason, candidate.prepare != 0, candidate.menuCount);
+        candidate.count, observed.reason);
 }
 
-void logMenuSnapshot(Hunt hunt, Address manager, const Resident* baseline) noexcept {
-    const auto scan = scanMenus(manager, &hunt, baseline);
+void logMenuSnapshot(Hunt hunt, Address manager) noexcept {
+    const auto scan = scanMenus(manager, &hunt);
     logHunt(hunt, "menu snapshot gui_valid=%d rows=%u capacity=%u widget=%d save_rows=%u resident_count=%u "
                   "duplicates=%u prepare_rows=%u silent=%u reason=%s truncated=%d "
                   "prepare_candidate=%d closeable_rows=%u closeable_b8=%u background=%u active=%u uncertain=%u",
             scan.valid, scan.rows, scan.capacity, scan.saves.widget != 0, scan.saveRows,
             scan.saves.count, scan.duplicates, scan.prepareRows, scan.silent, scan.reason(),
             scan.saveRows + scan.prepareRows > 8 || scan.activeRows > 4 || scan.uncertainRows > 4,
-            scan.saves.prepare != 0, scan.closeableRows, scan.closeableB8,
+            scan.idlePrepare, scan.closeableRows, scan.closeableB8,
             scan.backgroundRows, scan.activeRows, scan.uncertainRows);
 }
 
 Menu menuState(Address manager, MenuDetail* detail, const Resident* resident) {
     if (detail) *detail = {};
-    const auto scan = scanMenus(manager, nullptr, resident);
+    const auto scan = scanMenus(manager);
     const auto& saves = scan.saves;
     auto wait = [detail](MenuDetail d) {
         if (detail) *detail = d;
@@ -312,15 +272,8 @@ Menu menuState(Address manager, MenuDetail* detail, const Resident* resident) {
             return wait({"save metadata changed", 0xB, 8, saves.rno});
     }
     if (!scan.prepare.name.empty()) return wait(scan.prepare);
-    if (resident && resident->window) {
-        if (saves.prepare != resident->prepare) return wait({"prepare object changed"});
-    } else if (saves.prepare) {
-        return wait({"uGUIQuestPrepare", 0xB, 8, 0});
-    }
     if (saves.count && (!resident || !resident->window))
         return wait({"uGUICommonSaveLoad", 0xB, 8, saves.rno});
-    if (scan.menuOverflow) return wait({"too many menus"});
-    if (!scan.unsettled.name.empty()) return wait(scan.unsettled);
     if (scan.back.name.empty()) return Menu::None;
     if (detail) *detail = scan.back;
     return Menu::Back;

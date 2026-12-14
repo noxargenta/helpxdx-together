@@ -56,24 +56,13 @@ struct Resident {
     static constexpr unsigned limit = 4;
     unsigned count{};
     std::array<Window, limit> windows{};
-    // A single B/8/0 prepare object paired with the sampled save window set.
-    Address prepare{};
-    // Ordinary menu instances keep their identity while they open and close.
-    // Never dereference cached object pointers. Only compare to a fresh GUI scan.
-    struct MenuKey {
-        Address object{}, type{};
-        bool operator==(const MenuKey&) const = default;
-    };
-    static constexpr unsigned menuLimit = 96;
-    std::array<MenuKey, menuLimit> menus{};
-    unsigned menuCount{};
     bool operator==(const Resident&) const = default;
 };
 void observeMenus(Party party, Address hunter, Ms tick);
 Resident residentBeforeOffer() noexcept;
 const char* observationReason() noexcept;
 void logObservation(Hunt hunt, Ms now, bool accepted) noexcept;
-void logMenuSnapshot(Hunt hunt, Address manager, const Resident* baseline) noexcept;
+void logMenuSnapshot(Hunt hunt, Address manager) noexcept;
 bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident);
 Menu menuState(Address manager, MenuDetail* detail = nullptr, const Resident* resident = nullptr);
 void requestBack(const Resident& resident, const MenuDetail& target) noexcept;

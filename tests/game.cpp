@@ -297,6 +297,7 @@ void observe() {
     step(1000);
     REQUIRE(messages.size() == 1 && messages[0].find("/helpxdx off") != std::string::npos);
     REQUIRE(priority[0] && logged("startup notice submitted to local chat"));
+    REQUIRE(messages[0].find(TOGETHER_VERSION) != std::string::npos);
     set<Address>(playerObject, 0x50, 0);
     step();
     set(playerObject, 0x50, playerObject);
@@ -891,7 +892,7 @@ void transientChecks() {
     partyView = member;
     step();
     unsigned success = 0;
-    for (auto reason : {"quest_room", "network_state", "quest_flag", "row_selected"}) {
+    for (auto reason : {"quest_room", "network_state", "quest_flag"}) {
         resetHunter();
         set(singleton(area), 0xD328, success % 2 ? 302u : 301u);
         diagnostics.clear();
@@ -899,7 +900,6 @@ void transientChecks() {
         if (!std::strcmp(reason, "quest_room")) onlineQuest = true;
         if (!std::strcmp(reason, "network_state")) set(net, 0x53388, 2);
         if (!std::strcmp(reason, "quest_flag")) set<BYTE>(q, 0xAE3B, 1);
-        if (!std::strcmp(reason, "row_selected")) set(q, 0x12FF0, 0);
         announce(2);
         for (int i = 0; i < 10; ++i) step(100);
         REQUIRE(joins == success && requests == sent && backPulseCount() == 0);
@@ -989,6 +989,79 @@ void changingState() {
     for (int i = 0; i < 100; ++i) step(100);
     REQUIRE(logged("save state changed") && logged("save_changed=1"));
     REQUIRE(requests == before && !joins && !backPulseCount());
+}
+
+void statusTime() {
+    step();
+    diagnostics.clear();
+    command(parseCommand(" /helpxdx status "));
+    REQUIRE(diagnostics.size() == 1 && messages.empty());
+    const auto& receipt = diagnostics.front();
+    const std::string prefix = "status command=\"/helpxdx status\" id=1 version=" TOGETHER_VERSION " received_local=";
+    REQUIRE(receipt.starts_with(prefix));
+    const auto stamp = receipt.substr(prefix.size());
+    REQUIRE(stamp.size() == 23);
+    const std::string pattern = "0000-00-00T00:00:00.000";
+    for (unsigned i = 0; i < stamp.size(); ++i)
+        REQUIRE(pattern[i] == '0' ? (stamp[i] >= '0' && stamp[i] <= '9') : stamp[i] == pattern[i]);
+    step(160);
+    REQUIRE(logged("id=1 version=" TOGETHER_VERSION " delay_ms=160 reason=clear"));
+    REQUIRE(messages.size() == 1 && messages.back().find(TOGETHER_VERSION) != std::string::npos);
+    REQUIRE(messages.back().find("诊断 #1") != std::string::npos);
+    partyView = member;
+    step();
+    command(Command::Off);
+    command(Command::Status);
+    command(Command::Status);
+    step(60);
+    REQUIRE(logged("manual status enabled=0 role=follower"));
+    REQUIRE(logged("menu=clear id=2 version=" TOGETHER_VERSION " delay_ms=60"));
+    REQUIRE(logged("menu=clear id=3 version=" TOGETHER_VERSION " delay_ms=60"));
+    REQUIRE(messages.size() == 4 && messages.back().find("诊断 #3") != std::string::npos);
+    unsigned receipts{}, snapshots{};
+    for (const auto& line : diagnostics) {
+        if (line.find("received_local=") != std::string::npos) ++receipts;
+        if (line.find("manual status") != std::string::npos) ++snapshots;
+        if (line.find("received_local=") != std::string::npos ||
+            line.find("manual status") != std::string::npos) std::puts(line.c_str());
+    }
+    REQUIRE(receipts == 3 && snapshots == 3 && !requests && !joins && !backPulseCount());
+}
+
+void selectedRowOnly() {
+    partyView = member;
+    step();
+    set(q, 0x12FF0, 3);
+    REQUIRE(idle(net, q));
+    command(Command::Status);
+    step();
+    REQUIRE(logged("row_selected=1") && logged("reason=clear"));
+    announce(1);
+    step(100);
+    dispatched(1);
+    approvalReceived();
+    REQUIRE(logged("result=standby"));
+    resetHunter();
+    set(q, 0x12FF0, 3);
+    step(100);
+    REQUIRE(joins == 1 && !requestPending());
+    for (unsigned scenario = 0; scenario < 6; ++scenario) {
+        resetHunter();
+        set(q, 0x12FF0, 3);
+        if (scenario == 0) set(q, 0x4C, 1234);
+        if (scenario == 1) set(q, 0x54, 1);
+        if (scenario == 2) set(q, 0xAE8C, 40101);
+        if (scenario == 3) set(net, 0x53388, 1);
+        if (scenario == 4) menu("uGUICommonSaveLoad");
+        if (scenario == 5) menu("uGUIQuestPrepare");
+        announce();
+        for (int i = 0; i < 101; ++i) {
+            step(100);
+            keyboardUpdated(keyboard);
+        }
+        REQUIRE(joins == 1 && accepts == 1 && !backPulseCount() && !requestPending());
+        if (!scenario) REQUIRE(currentNumber(q) == 1234);
+    }
 }
 
 void statusCheck() {
@@ -1114,19 +1187,18 @@ void idlePrepare() {
         REQUIRE(menuState(manager) == Menu::Wait);
         for (int i = 0; i < 50; ++i) step(100);
         const auto baseline = residentBeforeOffer();
-        REQUIRE(baseline.prepare == prepare && baseline.window == object);
+        REQUIRE(baseline.window == object && menuState(manager, nullptr, &baseline) == Menu::None);
         command(Command::Status);
         step();
         REQUIRE(logged("stage=idle menu=clear") && logged("accepted=1"));
         REQUIRE(logged("uGUIQuestPrepare flags=B param=8 rno=0 state=idle_candidate"));
-        REQUIRE(logged("prepare_sample=1") && logged("prepare_candidate=1"));
+        REQUIRE(logged("prepare_candidate=1"));
         REQUIRE(messages.back().find("空闲") != std::string::npos);
         announce(1);
         freshRoom = false;
         step(50);
         freshRoom = true;
         step(200);
-        REQUIRE(logged("stable idle prepare UI observed before offer"));
         REQUIRE(logged("room members=1 capacity=4") && logged("eligibility passed"));
         REQUIRE(logged("native SOS join queued") && !backPulseCount());
         dispatched(before + 1);
@@ -1140,7 +1212,7 @@ void idlePrepare() {
         REQUIRE(logged("uGUIQuestPrepare flags=1B param=8 rno=0 state=blocking"));
         announce(2);
         step(250);
-        REQUIRE(joins == before + 1 && logged("result=busy"));
+        REQUIRE(joins == before + 1 && accepts == joins && !backPulseCount() && logged("result=busy"));
         std::printf("area=%u 190 rows, B/8/0 pair, 250 ms callback, one simulated standby, active 1B blocked\n", zone);
     }
 }
@@ -1149,7 +1221,8 @@ void prepareTransitions() {
     auto wait = [](int frames) {
         for (int i = 0; i < frames; ++i) { step(100); keyboardUpdated(keyboard); }
     };
-    for (int i = 0; i < 12; ++i) {
+    unsigned submitted = 0;
+    for (int i = 0; i < 18; ++i) {
         simulatedStamp = {7000, 100000};
         const auto prepare = idlePair();
         if (i == 0) set(prepare, 0x14, 0x1Bu);
@@ -1157,23 +1230,32 @@ void prepareTransitions() {
         if (i == 2) set(prepare, 0x0C, 9u);
         if (i == 3) addWindow(2, "uGUIQuestPrepare");
         if (i == 4) simulatedStamp = {};
-        if (i == 5) set<Address>(base, 0x9008, 0);
-        wait(i == 6 ? 12 : 45);
+        if (i == 5 || i == 17) set<Address>(base, 0x9008, 0);
+        // With no save window, an idle prepare row needs no observation time.
+        if (i == 12 || i == 13) set<Address>(base, 0x9000, 0);
+        wait(i == 6 ? 12 : (i == 12 || i == 13) ? 1 : 45);
         const auto baseline = residentBeforeOffer();
-        REQUIRE((baseline.window != 0) == (i == 5 || i > 6));
+        if (i == 4 || i == 6 || i == 12 || i == 13) REQUIRE(!baseline.window);
+        if (i == 3 || i == 5 || (i >= 7 && i <= 11) || i >= 14) REQUIRE(baseline.window == object);
         if (i == 5) set(base, 0x9008, prepare);
         freshRoom = false;
         announce(1);
-        if (i == 7) set(prepare, 0x14, 0x1Bu);
-        if (i == 8) set<Address>(base, 0x9008, 0);
-        if (i == 9) {
+        if (i == 7 || i == 13) set(prepare, 0x14, 0x1Bu);
+        if (i == 8 || i == 15) set<Address>(base, 0x9008, 0);
+        if (i == 9 || i == 16) {
             addWindow(2, "uGUIQuestPrepare");
             set<Address>(base, 0x9008, 0);
         }
         if (i == 10) ++simulatedStamp.modified;
         if (i == 11) set(prepare, 8, 1u);
+        if (i == 14) addWindow(2, "uGUIQuestPrepare", 0x1Bu);
+        if (i == 17) set(base, 0x9008, prepare);
         wait(2);
-        if (i > 6) {
+        REQUIRE(joins == submitted && !backPulseCount());
+        // 8/9 restore the original set before the room callback. 15/16
+        // keep the disappearance or replacement through submission.
+        const bool background = i == 3 || i == 5 || i == 8 || i == 9 || i == 12 || i >= 15;
+        if (i > 6 && i < 15) {
             set<Address>(base, 0x9010, 0);
             set(base, 0x9008, prepare);
             set(prepare, 8, 0u);
@@ -1181,10 +1263,20 @@ void prepareTransitions() {
             simulatedStamp = {7000, 100000};
         }
         freshRoom = true;
+        if (background) {
+            wait(1);
+            dispatched(++submitted);
+            approvalReceived();
+            REQUIRE(logged("result=standby") && !requestPending());
+            resetHunter();
+            wait(4);
+            REQUIRE(joins == submitted && accepts == submitted && !backPulseCount());
+            continue;
+        }
         wait(99);
-        REQUIRE(!joins && !accepts && !backPulseCount() && !requestPending());
+        REQUIRE(joins == submitted && accepts == submitted && !backPulseCount() && !requestPending());
         if (i == 10) REQUIRE(logged("save_changed=1"));
-        else if (i == 5 || i > 6) REQUIRE(logged("prepare_changed=1"));
+        else if (i > 6) REQUIRE(logged("prepare_changed=1"));
         REQUIRE(logged("local check timeout"));
     }
     const auto prepare = idlePair();
@@ -1195,7 +1287,7 @@ void prepareTransitions() {
     set(prepare, 0x14, 0x1Bu);
     keyboardUpdated(keyboard);
     wait(100);
-    REQUIRE(!backPulseCount() && !joins && logged("prepare state changed"));
+    REQUIRE(!backPulseCount() && joins == submitted && logged("prepare state changed"));
     idlePair();
     wait(45);
     addWindow(2, "uGUIKitchen01", 3, 2);
@@ -1207,12 +1299,14 @@ void prepareTransitions() {
     REQUIRE(!backPulseCount());
     wait(30);
     REQUIRE(backPulseCount() == 3 && logged("waiting for manual close"));
-    REQUIRE(logged("closeable window uGUIKitchen01") && !joins);
+    REQUIRE(logged("closeable window uGUIKitchen01") && joins == submitted);
     set<Address>(base, 0x9018, 0);
     wait(3);
-    dispatched(1);
+    dispatched(++submitted);
     REQUIRE(logged("room refreshed"));
     approvalReceived();
+    wait(3);
+    REQUIRE(joins == submitted && accepts == submitted && backPulseCount() == 3 && !requestPending());
 }
 
 void backgroundMenus() {
@@ -1245,7 +1339,7 @@ void backgroundMenus() {
         command(Command::Status);
         step();
         REQUIRE(logged("stage=idle menu=clear") && logged("rows=190 capacity=256"));
-        REQUIRE(logged("menu_sample=41") && logged("closeable_rows=41 closeable_b8=41 background=41 active=0 uncertain=0"));
+        REQUIRE(logged("closeable_rows=41 closeable_b8=41 background=41 active=0 uncertain=0"));
         REQUIRE(messages.back().find("空闲") != std::string::npos);
         announce(1);
         freshRoom = false;
@@ -1283,6 +1377,7 @@ void backgroundMenus() {
 
     for (unsigned scenario = 0; scenario < 4; ++scenario) {
         populate();
+        const auto before = joins;
         announce(2);
         if (scenario < 2) {
             // Add a B/8/0 menu, or replace one with a distinct instance of the
@@ -1298,9 +1393,18 @@ void backgroundMenus() {
             set(active, 0x14, 0x1Bu);
             set(scenario == 2 ? object : at<Address>(base, 0x9008), 0x14, 0x1Bu);
         }
-        advance(101);
-        REQUIRE(joins == 3 && accepts == 3 && !requestPending() && backPulseCount() == 1);
-        if (scenario < 2) REQUIRE(logged("state=unseen") && logged("uncertain=1"));
+        if (scenario < 2) {
+            advance(1);
+            dispatched(before + 1);
+            approvalReceived();
+            REQUIRE(logged("result=standby") && !requestPending());
+            resetHunter();
+            advance(5);
+            REQUIRE(joins == before + 1 && accepts == joins && backPulseCount() == 1);
+        } else {
+            advance(101);
+            REQUIRE(joins == before && accepts == before && !requestPending() && backPulseCount() == 1);
+        }
     }
 }
 
@@ -1320,7 +1424,7 @@ void menuIdentity() {
     set(base, 0x9018, first);
     advance(21);
     auto baseline = residentBeforeOffer();
-    REQUIRE(baseline.window && baseline.menuCount == 2);
+    REQUIRE(baseline.window == object);
     // Opening a menu before the offer must not interfere with sampling.
     announce(1);
     step(100);
@@ -1333,30 +1437,93 @@ void menuIdentity() {
     approvalReceived();
     REQUIRE(!requestPending() && !backPulseCount());
 
-    // A changed type at the same address, another RNO, or an unsupported B
-    // variant must not inherit a known menu's background status.
-    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+    auto expectOnce = [&] {
+        const auto expected = joins + 1;
+        advance(1);
+        dispatched(expected);
+        approvalReceived();
+        REQUIRE(logged("result=standby") && !requestPending());
+        resetHunter();
+        advance(5);
+        REQUIRE(joins == expected && accepts == expected && !backPulseCount());
+    };
+    // Changed type, RNO and param are ordinary menu diagnostics. A save
+    // window that has not yet been sampled for three seconds still blocks.
+    for (unsigned scenario = 0; scenario < 5; ++scenario) {
         idlePair();
         addWindow(2, "uGUIStartMenu");
         addWindow(3, "uGUIKitchen01");
-        advance(scenario == 3 ? 10 : 45);
+        if (scenario == 4) set<Address>(base, 0x9000, 0);
+        advance(scenario >= 3 ? 10 : 45);
         announce(1);
         if (scenario == 0) set(first, 0, at<Address>(kitchen));
         if (scenario == 1) set(first, 8, 123u);
         if (scenario == 2) set(first, 0x0C, 4u);
-        advance(102);
-        REQUIRE(joins == 1 && !backPulseCount() && logged("local check timeout"));
-        if (!scenario) REQUIRE(logged("state=unseen"));
-        if (scenario == 1 || scenario == 2) REQUIRE(logged("state=unknown"));
-        if (scenario == 3) REQUIRE(logged("state=unsampled"));
+        if (scenario == 3) {
+            const auto before = joins;
+            advance(102);
+            REQUIRE(joins == before && accepts == before && !backPulseCount() && logged("local check timeout"));
+            continue;
+        }
+        command(Command::Status);
+        expectOnce();
+        if (scenario == 1 || scenario == 2) REQUIRE(logged("state=advisory"));
     }
     idlePair();
-    for (unsigned i = 2; i < Resident::menuLimit + 3; ++i) addWindow(i, "uGUIEquipBox");
+    // Exceed the former 96-menu cap with 97 independent B/8/0 instances.
+    for (unsigned i = 2; i < 99; ++i) addWindow(i, "uGUIEquipBox");
     advance(45);
-    REQUIRE(!residentBeforeOffer().window);
+    REQUIRE(residentBeforeOffer().window == object);
     announce(1);
-    advance(101);
-    REQUIRE(joins == 1 && !backPulseCount() && logged("reason=too_many_menus"));
+    REQUIRE(logged("background=97 active=0 uncertain=0"));
+    expectOnce();
+}
+
+void followerReplay() {
+    // Reproduce the timing and occupancy of the last two follower observations.
+    // Room data and approval are synthetic. No contact with a running game.
+    struct Scenario { unsigned number, players, callbackMs; };
+    for (auto run : {Scenario{66846, 1, 266}, Scenario{66845, 2, 235}}) {
+        const auto before = joins;
+        sos.number = run.number;
+        set(definition, 0x30, run.number);
+        set(singleton(area), 0xD328, 302u);
+        idlePair();
+        for (unsigned slot = 2; slot < 43; ++slot)
+            addWindow(slot, slot == 42 ? "uGUIEquipWeaponUpgradeEm117" : "uGUIEquipBox");
+        for (unsigned slot = 43; slot < 190; ++slot) addWindow(slot, "uGUIHudItemBase");
+        // Rebuild a different inactive item every 300 ms. Save history must
+        // continue to accumulate even when ordinary menu objects keep changing.
+        for (unsigned i = 0; i < 18; ++i) {
+            set(base, 0x9010, object + (i % 2 ? 2 : 3) * 0x300);
+            set(base, 0x9008, object + (i % 2 ? 1 : 43) * 0x300);
+            if (!i) set(object + 43 * 0x300, 0, at<Address>(object + 0x300));
+            set<Address>(base, 0x9000 + 43 * sizeof(Address), 0);
+            step(300);
+        }
+        command(Command::Status);
+        step();
+        REQUIRE(logged("role=follower stage=idle menu=clear") && logged("accepted=1"));
+        REQUIRE(logged("background=41 active=0 uncertain=0"));
+        announce(run.players);
+        const auto started = clockMs;
+        freshRoom = false;
+        step(50);
+        REQUIRE(!requestPending() && joins == before);
+        freshRoom = true;
+        step(run.callbackMs - 50);
+        REQUIRE(clockMs - started == run.callbackMs);
+        dispatched(before + 1);
+        REQUIRE(logged("eligibility passed") && logged("native SOS join queued"));
+        REQUIRE(!logged("closing menu") && !logged("waiting for window"));
+        approvalReceived();
+        REQUIRE(logged("result=standby"));
+        resetHunter();
+        for (unsigned i = 0; i < 20; ++i) step(100);
+        REQUIRE(joins == before + 1 && accepts == joins && !requestPending() && !backPulseCount());
+        std::printf("simulation quest=%u players=%u/4 callback_ms=%u joins=1 back_pulses=0 standby=1\n",
+                    run.number, run.players, run.callbackMs);
+    }
 }
 
 void roomIdentity() {
@@ -1625,6 +1792,9 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "transient") == 0) { transientChecks(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "multi-window") == 0) { multiWindow(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "status") == 0) { statusCheck(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "status-time") == 0) { statusTime(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "selected-row") == 0) { selectedRowOnly(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "follower-replay") == 0) { followerReplay(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "diagnostics") == 0) {
         diagnosticFlow();
         return 0;

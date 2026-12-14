@@ -19,7 +19,8 @@ struct Readiness {
         return town && hall && !hasQuest() && !pending;
     }
     bool ready() const noexcept {
-        return canWait() && !questRoom && !rowSelected && !questFlag && networkState == -1;
+        // The list cursor can outlive its menu. Log it without treating it as a quest.
+        return canWait() && !questRoom && !questFlag && networkState == -1;
     }
     const char* reason() const noexcept {
         if (!town) return "outside_town";
@@ -27,7 +28,6 @@ struct Readiness {
         if (hasQuest()) return "existing_quest";
         if (pending) return "join_pending";
         if (questRoom) return "quest_room";
-        if (rowSelected) return "row_selected";
         if (questFlag) return "quest_flag";
         if (networkState != -1) return "network_state";
         return "clear";
