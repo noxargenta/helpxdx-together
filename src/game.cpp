@@ -99,8 +99,11 @@ void message(Notice n, Hunt hunt = {}) {
     default: return;
     }
     if (body) std::snprintf(text, sizeof(text), "[helpxdx-together] %s", body);
+    const bool important = n == Notice::Boot || n == Notice::On || n == Notice::Off;
     fn<void (*)(Address, const char*, float, int, bool)>(localMessage)(
-        channelManager, text, 0.0f, -1, false);
+        channelManager, text, 0.0f, -1, important);
+    if (n == Notice::Boot) log("startup notice submitted to local chat");
+    else if (important) log("command notice submitted to local chat");
 }
 
 Party partyNow(Address net) {
@@ -237,8 +240,36 @@ const char* connectionMessage(Steam::State state) {
     default: return "Steam matchmaking available";
     }
 }
-bool bootShown{};
-Ms entered{};
+// The hunter may exist during loading, before the local chat widget has settled.
+struct StartupNotice {
+    Address widget{};
+    Address channel{};
+    Address hunter{};
+    Ms since{};
+    Ms last{};
+    bool done{};
+
+    void update(Address playerObject, Address manager, Ms tick) {
+        if (done) return;
+        const auto window = at<Address>(manager, 0x13FD0);
+        const auto current = singleton(chat);
+        if (!window || !current || !inTown()) {
+            widget = 0;
+            return;
+        }
+        if (widget != window || channel != current || hunter != playerObject || tick - last > 1500) {
+            if (!last) log("hunter active");
+            widget = window;
+            channel = current;
+            hunter = playerObject;
+            since = tick;
+        }
+        last = tick;
+        if (tick - since < 5000) return;
+        message(Notice::Boot);
+        done = true;
+    }
+} startup;
 Ms lastUpdate{};
 Ms retrySteam{};
 bool previousInGame{};
@@ -296,7 +327,8 @@ void update() {
         }
         retrySteam = tick + 5000;
     }
-    const bool inGame = pl && at<Address>(pl, 0x50) && q && manager && singleton(chat);
+    const auto hunter = pl ? at<Address>(pl, 0x50) : Address{};
+    const bool inGame = hunter && q && manager && singleton(chat);
     if (!inGame) {
         if (previousInGame) {
             cancelBack();
@@ -307,16 +339,10 @@ void update() {
         }
         previousInGame = false;
         previousParty = {};
-        entered = 0;
+        startup.widget = 0;
         return;
     }
     previousInGame = true;
-    if (!entered) entered = tick;
-    if (!bootShown && tick - entered >= 2000 && at<Address>(manager, 0x13FD0) && inTown()) {
-        bootShown = true;
-        if (follower.enabled()) message(Notice::Boot);
-        log("hunter active");
-    }
     const auto party = steamReady ? partyNow(net) : Party{};
     if (party != previousParty) {
         if (party.valid()) log(party.isHost() ? "hall role - leader" : "hall role - follower");
@@ -328,6 +354,10 @@ void update() {
     while (inbox.pop(event)) {
         if (event.cmd != Command::Other) {
             const auto notice = follower.command(event.cmd);
+            if (!startup.done && !follower.enabled()) {
+                startup.done = true;
+                log("startup notice superseded by off command");
+            }
             if (!follower.enabled()) publish(party, now, tick, false, true);
             message(notice);
             log(follower.enabled() ? "enabled" : "disabled locally");
@@ -338,6 +368,7 @@ void update() {
             log("host selected SOS");
         }
     }
+    startup.update(hunter, manager, tick);
     const auto chosen = leader.target();
     if (chosen.valid()) {
         bool cancelled = at<int>(q, 0x54) != 1 || currentNumber(q) != chosen.number;

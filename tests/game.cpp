@@ -18,6 +18,7 @@ Address q = reinterpret_cast<Address>(qMem.data());
 Address manager = reinterpret_cast<Address>(guiMem.data());
 Address playerObject, entry, fields, definition, keyboard, object;
 std::vector<std::string> messages;
+std::vector<bool> priority;
 std::vector<std::string> diagnostics;
 bool logged(std::string_view needle) {
     for (const auto& value : diagnostics)
@@ -228,11 +229,26 @@ void approvalReceived() {
     step();
 }
 void observe() {
+    set<Address>(manager, 0x13FD0, 0);
     step();
     REQUIRE(messages.empty());
-    step(2000);
+    for (int i = 0; i < 6; ++i) step(1000);
+    REQUIRE(messages.empty());
+    set(manager, 0x13FD0, object);
+    step();
+    for (int i = 0; i < 3; ++i) step(1000);
+    REQUIRE(messages.empty());
+    set(manager, 0x13FD0, object + 0x300);
+    step();
+    for (int i = 0; i < 4; ++i) step(1000);
+    REQUIRE(messages.empty());
+    step(1000);
     REQUIRE(messages.size() == 1 && messages[0].find("/helpxdx off") != std::string::npos);
-    step(2000);
+    REQUIRE(priority[0] && logged("startup notice submitted to local chat"));
+    set<Address>(playerObject, 0x50, 0);
+    step();
+    set(playerObject, 0x50, playerObject);
+    for (int i = 0; i < 7; ++i) step(1000);
     REQUIRE(messages.size() == 1);
     observeSelection(net, 1);
     step();
@@ -251,6 +267,7 @@ void observe() {
     command(Command::On);
     step();
     REQUIRE(!broadcast && messages.size() == 3);
+    REQUIRE(priority[1] && priority[2]);
     resetHunter();
     partyView = member;
     step();
@@ -564,7 +581,11 @@ Address simulatedFunction(Address rva) noexcept {
     ROUTE(isLeader, (Address, unsigned i) { REQUIRE(i == 1); return partyView.isHost(); });
     ROUTE(localOwnsQuest, (Address) { return false; });
     ROUTE(approval, (Address) -> BYTE { return approvalState; });
-    ROUTE(localMessage, (Address, const char* s, float, int, bool) { messages.emplace_back(s); });
+    ROUTE(localMessage, (Address chatManager, const char* s, float delay, int target, bool important) {
+        REQUIRE(chatManager == singleton(chat) && delay == 0.0f && target == -1);
+        messages.emplace_back(s);
+        priority.push_back(important);
+    });
     ROUTE(questName, (Address, unsigned n, int) -> const char* { REQUIRE(n == sos.number); return "黑龙"; });
     ROUTE(questCategory, (unsigned, int flag) { REQUIRE(flag == 0); return category; });
     ROUTE(questRank, (unsigned) -> std::uint16_t { return 10; });
@@ -649,9 +670,24 @@ Address simulatedFunction(Address rva) noexcept {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     versionGuards();
     initialize();
+    if (argc == 2 && std::strcmp(argv[1], "early-off") == 0) {
+        step();
+        step(500);
+        command(Command::Off);
+        step();
+        for (int i = 0; i < 8; ++i) step(1000);
+        REQUIRE(messages.size() == 1 && messages.front().find("已关闭") != std::string::npos);
+        REQUIRE(logged("startup notice superseded by off command"));
+        REQUIRE(!logged("startup notice submitted to local chat"));
+        command(Command::On);
+        step();
+        REQUIRE(messages.size() == 2 && messages.back().find("已开启") != std::string::npos);
+        REQUIRE(priority.front() && priority.back());
+        return 0;
+    }
     observe();
     follow();
     safeguards();
