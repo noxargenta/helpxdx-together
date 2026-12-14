@@ -14,6 +14,7 @@ struct Steam {
     std::optional<Offer> read(const Party& p) const noexcept;
     bool write(const Party& p, const Wire& message) const noexcept;
     bool request(Id room) const noexcept;
+    void clearQuery() const noexcept;
     bool fresh(Id room) const noexcept;
     bool roomFailed(Id room) const noexcept;
     std::string_view field(Id room, const char* key) const noexcept;

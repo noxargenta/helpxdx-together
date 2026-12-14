@@ -135,9 +135,13 @@ bool Steam::write(const Party& p, const Wire& message) const noexcept {
     return true;
 }
 
-bool Steam::request(Id room) const noexcept {
+void Steam::clearQuery() const noexcept {
     observer.wanted.store(0);
     observer.result.store(0);
+}
+
+bool Steam::request(Id room) const noexcept {
+    clearQuery();
     if (!mm_ || !room) return false;
     observer.wanted.store(room);
     if (request_(mm_, room)) return true;

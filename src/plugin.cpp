@@ -267,6 +267,7 @@ DWORD WINAPI initialize(void*) {
             features.keyboard, features.names, features.investigations, features.special, features.expeditions,
             observers.depart, observers.cancel);
         log(summary);
+        recoveryObservers = observers.depart && observers.cancel;
         ready.store(true);
         log("ready - local commands and SOS tracking installed");
     } catch (...) {

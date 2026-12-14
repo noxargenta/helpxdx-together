@@ -162,6 +162,12 @@ int main() {
     CHECK(!steam.fresh(sos.room));
     listener->Run(&update);
     CHECK(steam.fresh(sos.room));
+    steam.clearQuery();
+    listener->Run(&update);
+    CHECK(!steam.fresh(sos.room) && !steam.roomFailed(sos.room));
+    CHECK(steam.request(sos.room));
+    listener->Run(&update);
+    CHECK(steam.fresh(sos.room));
     data = "room data";
     CHECK(steam.field(sos.room, "BinaryData") == data);
     data.assign(512, 'a');

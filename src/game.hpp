@@ -7,6 +7,7 @@
 
 namespace together::mhw {
 inline std::atomic<unsigned> departureEvents{}, cancelEvents{}, manualSelections{};
+inline bool recoveryObservers{};
 void log(const char* event, std::uint32_t code = 0) noexcept;
 void fault(std::uint32_t code) noexcept;
 bool running() noexcept;
@@ -26,7 +27,11 @@ bool inTown() noexcept;
 bool idle(Address net, Address q) noexcept;
 bool standby(Address net, Address q, Hunt hunt) noexcept;
 bool eligible(Address q, Hunt hunt, const QuestRecord& record);
-enum class JoinProgress { None, Waiting, Panel, Ready, Failed, Unconfirmed };
+enum class JoinProgress { None, Waiting, Panel, Ready, Failed, Unconfirmed, Delayed };
+Notice resetFollow(Address net, Address q, Party party, Ms now, Ms issued);
+bool resetAvailable(Address net, Address q, Party party, Ms now);
+bool residualRequest(Address net, Address q, Party party, Ms now);
+bool joinDelayed() noexcept;
 JoinProgress pollJoin(Address net, Address q, Ms now, Party party);
 Notice cancelFollow(Address net, Address q, Party party, Ms now, Ms issued);
 Notice observeFollow(Address net, Address q, Party party, Ms now);

@@ -11,7 +11,8 @@ using Id = std::uint64_t;
 using Ms = std::uint64_t;
 using Seconds = std::uint32_t;
 
-enum class Command { Other, On, Off, Status, Cancel };
+enum class Command { Other, On, Off, Status, Cancel, Reset };
+inline constexpr Ms joinTimeout = 30000;
 Command parseCommand(std::string_view text) noexcept;
 
 struct Party {
@@ -50,7 +51,9 @@ Wire encode(const Offer& offer) noexcept;
 std::optional<Offer> decode(std::string_view value) noexcept;
 
 enum class Notice { None, Boot, On, Off, Busy, Expired, Full, Failed, Joined, Unavailable,
-                    PanelMissing, CancelRequested, CancelRefused, Cancelled, CancelUnconfirmed };
+                    PanelMissing, CancelRequested, CancelRefused, Cancelled, CancelUnconfirmed,
+                    JoinDelayed, ResetAvailable, ResetRefused, ResetIdle, ResetRequested,
+                    ResetDone, ResetUnconfirmed, Residual };
 enum class Action { None, Inspect, CloseMenu, Join };
 enum class Stage { Idle, Inspecting, Submitted };
 enum class Check { Pending, Menu, Ready, Unavailable };
@@ -64,8 +67,9 @@ struct Frame {
     Check check{};
     bool joined{};
     bool failed{};
-    bool waitingPanel{};
     bool panelMissing{};
+    bool delayed{};
+    bool residual{};
 };
 
 enum class OfferDecision { None, PresentOnEntry, AlreadyHandled, Older, InProgress, Busy, Reselected };

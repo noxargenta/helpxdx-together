@@ -16,7 +16,6 @@ bool individual(Id id) noexcept {
 
 constexpr Seconds lifetime = 15;
 constexpr Seconds heartbeatLimit = 4;
-constexpr Ms joinTimeout = 15000;
 // Waiting for the host's own native approval consumes no broadcast lifetime.
 constexpr Ms hostApprovalTimeout = 30000;
 constexpr Ms lookupTimeout = 10000;
@@ -51,6 +50,7 @@ Command parseCommand(std::string_view text) noexcept {
     if (text == "off") return Command::Off;
     if (text == "status") return Command::Status;
     if (text == "cancel") return Command::Cancel;
+    if (text == "reset") return Command::Reset;
     return Command::Other;
 }
 
@@ -166,8 +166,8 @@ Step Follower::update(const Frame& f) noexcept {
         Step result{};
         if (f.joined) result = finish(Notice::Joined);
         else if (f.panelMissing) result = finish(Notice::PanelMissing);
-        else if (rejected_ || f.failed || (!f.waitingPanel && f.tick - since_ >= joinTimeout))
-            result = finish(Notice::Failed);
+        else if (rejected_ || f.failed) result = finish(Notice::Failed);
+        else if (f.delayed) result = finish(Notice::JoinDelayed);
         if (another) result.decision = older ? OfferDecision::Older : OfferDecision::InProgress;
         return result;
     }
@@ -185,6 +185,7 @@ Step Follower::update(const Frame& f) noexcept {
         if (!valid || !active_.sameEvent(*f.remote) || f.tick - since_ >= lookupTimeout)
             return finish(Notice::Expired);
         if (!f.idle) return finish(Notice::Busy);
+        if (f.residual) return {};
         switch (f.check) {
         case Check::Pending: return {};
         case Check::Unavailable: return finish(Notice::Unavailable);

@@ -34,6 +34,8 @@ void commands() {
     CHECK(parseCommand(" /helpxdx status ") == Command::Status);
     CHECK(parseCommand("/helpxdx status now") == Command::Other);
     CHECK(parseCommand(" /helpxdx cancel ") == Command::Cancel);
+    CHECK(parseCommand(" /helpxdx reset ") == Command::Reset);
+    CHECK(parseCommand("/helpxdx reset now") == Command::Other);
     CHECK(parseCommand("/helpxdx cancel now") == Command::Other);
     CHECK(parseCommand(" \t/helpxdx  off \r") == Command::Off);
     for (auto s : {"", " ", "on", "/helpxdx", "/helpxdx off now", "/helpxdxoff", "x/helpxdx off", "/helpxdx off!"})

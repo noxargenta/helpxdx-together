@@ -1,0 +1,181 @@
+#pragma once
+
+Address delayedFixture() {
+    const auto prepare = idlePair();
+    for (int i = 0; i < 40; ++i) step(100);
+    const auto expected = joins + 1;
+    announce();
+    step(100);
+    dispatched(expected);
+    set(net, 0x53388, 9);
+    for (int i = 0; i < 15; ++i) step(1000);
+    REQUIRE(requestPending() && !joinDelayed());
+    broadcast.reset();
+    step(14900);
+    REQUIRE(requestPending() && !joinDelayed());
+    step(100);
+    REQUIRE(requestPending() && joinDelayed() && logged("result=join_delayed"));
+    REQUIRE(resetAvailable(net, q, member, clockMs));
+    REQUIRE(logged("rollback=0") && messages.back().find("/helpxdx reset") != std::string::npos);
+    return prepare;
+}
+
+void joinRecovery() {
+    auto p = delayedFixture();
+    REQUIRE(!cancels);
+    command(Command::Status);
+    step();
+    REQUIRE(logged("recovery delayed=1") && messages.back().find("/helpxdx reset") != std::string::npos);
+    const auto oldCallback = cb;
+    const auto oldContext = who;
+    command(parseCommand("/helpxdx reset"));
+    command(Command::Reset);
+    step();
+    REQUIRE(cancels == 1 && !cb && !requestPending());
+    step();
+    REQUIRE(logged("manual reset finished cleared=1") && !followHunt().valid());
+    p = delayedFixture();
+    oldCallback(oldContext, false, 7);
+    step();
+    REQUIRE(cancels == 1 && resetAvailable(net, q, member, clockMs));
+    // Acceptance arrives in the frame between chat input and command processing.
+    command(Command::Reset);
+    cb(who, true, 1);
+    step();
+    REQUIRE(requestPending() && cancels == 1 && !resetAvailable(net, q, member, clockMs));
+    onlineQuest = true;
+    set(net, 0x53748, roomJoined);
+    set(net, 0x583798, 1);
+    for (int n = 0; n < 8; ++n) step(100);
+    REQUIRE(finishCalls == 3 && requestPending());
+    set(p, 0x14, 0x1Bu);
+    for (int n = 0; n < 4; ++n) step(100);
+    REQUIRE(!requestPending() && logged("late join result=standby"));
+    command(Command::Reset);
+    step();
+    REQUIRE(cancels == 1 && currentNumber(q) == sos.number);
+    resetHunter();
+    step();
+    delayedFixture();
+    // Manual cancellation clears the quest before the native request drains.
+    ++cancelEvents;
+    set(q, 0x54, 0);
+    set(q, 0x4C, -1);
+    step();
+    REQUIRE(!requestPending() && !cb && logged("matching_flags=1"));
+    for (int n = 0; n < 40; ++n) step(100);
+    const auto before = requests;
+    announce();
+    step(300);
+    REQUIRE(requests == before && !requestPending() && logged("previous request still pending"));
+    set<BYTE>(net, 0x5837A2, 0);
+    set<BYTE>(net, 0x5837C9, 0);
+    set<BYTE>(net, 0x549D5, 0);
+    step(100);
+    REQUIRE(requests == before + 1);
+    step(100);
+    dispatched(4);
+    approvalReceived();
+    REQUIRE(logged("result=standby") && cancels == 1);
+    resetHunter();
+    step();
+    delayedFixture();
+    command(Command::Reset);
+    step();
+    REQUIRE(!requestPending() && cancels == 2);
+    // Restore just one matching network flag after the local task has cleared.
+    set(net, 0x53758, sos.room);
+    set<BYTE>(net, 0x5837C9, 1);
+    step(2500);
+    REQUIRE(!logged("manual reset finished") && !idle(net, q));
+    step(2500);
+    REQUIRE(logged("manual reset finished cleared=0") && !logged("manual reset finished cleared=1"));
+    REQUIRE(residualRequest(net, q, member, clockMs));
+    set<BYTE>(net, 0x5837C9, 0);
+    step(100);
+    REQUIRE(!residualRequest(net, q, member, clockMs) && idle(net, q));
+    p = delayedFixture();
+    acceptDuringDetach = true;
+    command(Command::Reset);
+    step();
+    REQUIRE(!cb && requestPending() && cancels == 2 && logged("reason=changed_during_detach"));
+    onlineQuest = true;
+    set(net, 0x53748, roomJoined);
+    set(net, 0x583798, 1);
+    set(p, 0x14, 0x1Bu);
+    for (int n = 0; n < 5; ++n) step(100);
+    REQUIRE(!requestPending() && cancels == 2 && logged("late join result=standby"));
+    std::puts("Thirty-second timeout, explicit reset, late acceptance and residual request verified.");
+}
+
+void resetGuards() {
+    partyView = member;
+    set(q, 0x54, 1);
+    set(q, 0x4C, 9999);
+    step();
+    REQUIRE(logged("startup cache initialized") && currentNumber(q) == 9999);
+    command(Command::Reset);
+    step();
+    REQUIRE(!cancels && currentNumber(q) == 9999);
+    resetHunter();
+    command(Command::Reset);
+    step();
+    REQUIRE(logged("manual reset idle") && !cancels);
+    for (int i = 0; i < 16; ++i) {
+        recoveryObservers = true;
+        const auto p = delayedFixture();
+        switch (i) {
+        case 0: set(p, 0x14, 0x1Bu); break;
+        case 1: ++manualSelections; break;
+        case 2: ++departureEvents; break;
+        case 3: ++cancelEvents; break;
+        case 4: set(net, 0x53758, sos.room + 1); break;
+        case 5: set(q, 0x4C, 9999); break;
+        case 6: set(q, 0x131FC, 1u); break;
+        case 7: ++simulatedStamp.modified; break;
+        case 8: set(defaultSelection, 0x2980, Address{1}); break;
+        case 9: recoveryObservers = false; break;
+        case 10: onlineQuest = true; set(net, 0x53748, sos.room); break;
+        case 11: cb(who, true, 1); break;
+        case 12: set(net, 0x583798, 1); break;
+        case 13: set<BYTE>(net, 0x5837C9, 0); break;
+        case 14: set(p, 0x14, 0x1Bu); step(); set(p, 0x14, 0xBu); break;
+        case 15: break;
+        }
+        command(Command::Reset);
+        step(i == 15 ? 2200 : 100);
+        REQUIRE(!cancels && logged("manual reset refused"));
+        set(q, 0x131FC, 0u);
+        resetHunter();
+        step();
+        REQUIRE(!requestPending() && !cb);
+    }
+    delayedFixture();
+    step(270000);
+    REQUIRE(!requestPending() && !cancels && logged("recovery watch expired rollback=0"));
+    resetHunter();
+    step();
+    delayedFixture();
+    cb(who, false, 1);
+    step();
+    REQUIRE(!requestPending() && !cancels && currentNumber(q) == sos.number);
+    REQUIRE(logged("native SOS join rejected") && logged("rollback=0"));
+    resetHunter();
+    step();
+    const auto prep = idlePair();
+    for (int i = 0; i < 40; ++i) step(100);
+    announce();
+    step(100);
+    step(16000);
+    command(Command::Reset);
+    step();
+    REQUIRE(!cancels && requestPending() && logged("reason=stale_or_early"));
+    onlineQuest = true;
+    set(net, 0x53748, roomJoined);
+    set(net, 0x583798, 1);
+    cb(who, true, 1);
+    set(prep, 0x14, 0x1Bu);
+    for (int i = 0; i < 4; ++i) step(100);
+    REQUIRE(!cancels && !requestPending() && logged("result=standby"));
+    std::puts("Existing task and sixteen ambiguous reset conditions protected.");
+}

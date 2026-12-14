@@ -49,6 +49,7 @@ Address defaultSelection{}, defaultPrepare{};
 using Callback = void (*)(void*, bool, BYTE);
 void* who{};
 Callback cb{};
+bool acceptDuringDetach{};
 std::string blob;
 SaveStamp simulatedStamp{7000, 100000};
 
@@ -564,8 +565,12 @@ void safeguards() {
     announce();
     step(150);
     step(15001);
-    REQUIRE(!requestPending() && cancels == aborted + 1);
+    REQUIRE(requestPending() && cancels == aborted);
+    step(15000);
+    REQUIRE(requestPending() && joinDelayed() && cancels == aborted);
     resetHunter();
+    step();
+    REQUIRE(!requestPending() && !cb);
     announce();
     step(150);
     fixture(4);
@@ -951,7 +956,9 @@ void diagnosticFlow() {
     dispatched(4);
     for (int i = 0; i < 300; ++i) step(50);
     REQUIRE(count("native join waiting") == 8);
-    REQUIRE(logged("native SOS status timed out") && logged("result=join_failed"));
+    REQUIRE(requestPending() && !logged("native SOS status timed out"));
+    step(15000);
+    REQUIRE(logged("native SOS status timed out") && logged("result=join_delayed"));
 }
 
 void fullAfterAttempt() {
@@ -1282,6 +1289,7 @@ Address idlePair() {
 #include "repeat_hunts.hpp"
 #include "host_identity.hpp"
 #include "network_replay.hpp"
+#include "recovery.hpp"
 
 void idlePrepare() {
     sos.number = 66845;
@@ -1781,6 +1789,7 @@ bool Steam::fresh(Id room) const noexcept {
 }
 bool Steam::roomFailed(Id room) const noexcept { return failedRoom && room == roomRead; }
 bool Steam::request(Id room) const noexcept { roomRead = room; ++requests; return true; }
+void Steam::clearQuery() const noexcept { roomRead = 0; }
 std::string_view Steam::field(Id room, const char* key) const noexcept {
     REQUIRE(room == roomRead || (partyView.isHost() && onlineQuest && room == at<Id>(net, 0x53748)));
     return !std::strcmp(key,"BinarySize") ? std::string_view("253") : std::string_view(blob);
@@ -1811,7 +1820,7 @@ Address simulatedFunction(Address rva) noexcept {
         set(ui, 0x366C, phase == 0 ? 2 : phase == 2 ? 4 : 5);
     });
     ROUTE(localMessage, (Address chatManager, const char* s, float delay, int target, bool important) {
-        REQUIRE(chatManager == singleton(chat) && delay == 0.0f && target == -1);
+        REQUIRE(chatManager == singleton(chat) && delay == 0.0f && target == -1 && important);
         messages.emplace_back(s);
         priority.push_back(important);
     });
@@ -1880,6 +1889,10 @@ Address simulatedFunction(Address rva) noexcept {
     });
     ROUTE(removeCallback, (Address, void* context, Callback done) {
         REQUIRE(cb == done && who == context);
+        if (acceptDuringDetach) {
+            acceptDuringDetach = false;
+            done(context, true, 1);
+        }
         cb = nullptr;
         return true;
     });
@@ -1900,6 +1913,7 @@ Address simulatedFunction(Address rva) noexcept {
 }
 
 int main(int argc, char** argv) {
+    recoveryObservers = true;
     versionGuards();
     initialize();
     if (argc == 2 && std::strcmp(argv[1], "quest-windows") == 0) { questUiChecks(); return 0; }
@@ -1914,6 +1928,8 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "repeat-hunts") == 0) { repeatHunts(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "full-after-attempt") == 0) { fullAfterAttempt(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "network-replay") == 0) { networkReplay(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "join-recovery") == 0) { joinRecovery(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "reset-guards") == 0) { resetGuards(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "changing-state") == 0) { changingState(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "transient") == 0) { transientChecks(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "multi-window") == 0) { multiWindow(); return 0; }

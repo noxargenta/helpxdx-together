@@ -56,6 +56,8 @@ inline const char* outcomeName(Notice value) noexcept {
     case Notice::Expired: return "expired";
     case Notice::Full: return "full";
     case Notice::Failed: return "join_failed";
+    case Notice::JoinDelayed: return "join_delayed";
+    case Notice::Residual: return "previous_request_pending";
     case Notice::Joined: return "standby";
     case Notice::PanelMissing: return "panel_unconfirmed";
     case Notice::Unavailable: return "unavailable";
