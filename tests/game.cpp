@@ -412,10 +412,7 @@ void follow() {
     step();
     step(1000);
     REQUIRE(joins == 1);
-    announce(4);
-    step(140);
-    REQUIRE(messages.back().find("人数已满") != std::string::npos);
-    REQUIRE(joins == 1);
+    // The 4/4 success and rejection paths run in fullAfterAttempt().
     set(q, 0x54, 1u);
     set(q, 0x4C, 1234u);
     announce();
@@ -621,7 +618,10 @@ void waitDiagnostics() {
     freshRoom = true;
     fixture(4);
     step(100);
-    REQUIRE(joins == oldJoins && logged("room full"));
+    dispatched(++oldJoins);
+    REQUIRE(!logged("result=full"));
+    approvalReceived();
+    REQUIRE(logged("result=standby"));
     resetHunter();
     diagnostics.clear();
     menu("uGUIEquipBox");
@@ -920,7 +920,11 @@ void diagnosticFlow() {
     resetHunter();
     announce(4);
     step(100);
-    REQUIRE(logged("room members=4 capacity=4") && logged("result=full"));
+    dispatched(3);
+    REQUIRE(logged("room members=4 capacity=4") && !logged("result=full"));
+    cb(who, false, 0);
+    step();
+    REQUIRE(logged("result=full") && logged("post-join failure same_room=1 members=4 capacity=4 full=1"));
     set(q, 0x54, 1u);
     announce(2);
     REQUIRE(logged("hunter busy area=306 quest_state=1") && logged("result=busy total_ms=0"));
@@ -939,50 +943,96 @@ void diagnosticFlow() {
     for (int i = 0; i < 200; ++i) step(50);
     REQUIRE(count("SOS waiting elapsed_ms=") == 4);
     REQUIRE(count("follower received SOS") == 1 && count("menu snapshot") == 6 && diagnostics.size() < 42);
-    REQUIRE(logged("result=expired total_ms=10000") && joins == 2);
+    REQUIRE(logged("result=expired total_ms=10000") && joins == 3);
     diagnostics.clear();
     resetHunter();
     announce(2);
     step(100);
-    dispatched(3);
+    dispatched(4);
     for (int i = 0; i < 300; ++i) step(50);
     REQUIRE(count("native join waiting") == 8);
     REQUIRE(logged("native SOS status timed out") && logged("result=join_failed"));
+}
+
+void fullAfterAttempt() {
+    partyView = member;
+    step();
+    // Stale 4/4 must never block the request, even on the last read.
+    announce(4);
+    step(100);
+    dispatched(1);
+    approvalReceived();
+    REQUIRE(logged("result=standby") && !logged("result=full"));
+    resetHunter();
+    diagnostics.clear();
+    announce(4);
+    acceptJoin = false;
+    step(100);
+    REQUIRE(joins == 2 && !requestPending() && !cb && !logged("result=full"));
+    step();
+    REQUIRE(logged("result=full") && cancels == 1);
+    resetHunter();
+    diagnostics.clear();
+    announce(4);
+    step(100);
+    dispatched(3);
+    fixture(2);
+    cb(who, false, 0);
+    step();
+    REQUIRE(logged("result=join_failed") && !logged("result=full"));
+    resetHunter();
+    diagnostics.clear();
+    announce(4);
+    step(100);
+    dispatched(4);
+    ++sos.started;
+    fixture(4);
+    cb(who, false, 0);
+    step();
+    REQUIRE(logged("same_room=0") && logged("result=join_failed") && !logged("result=full"));
+    resetHunter();
+    diagnostics.clear();
+    canSubscribe = false;
+    announce(4);
+    step(100);
+    step();
+    REQUIRE(joins == 4 && logged("result=join_failed") && !logged("post-join failure"));
+    canSubscribe = true;
+    resetHunter();
+    diagnostics.clear();
+    announce(4);
+    step(100);
+    dispatched(5);
+    cb(who, false, 0);
+    step();
+    REQUIRE(logged("result=full") && !requestPending() && !cb);
 }
 
 void transientChecks() {
     partyView = member;
     step();
     unsigned success = 0;
-    for (auto reason : {"quest_room", "network_state", "quest_flag"}) {
+    for (int state : {2, 1, 0, 10, -1}) {
         resetHunter();
         set(singleton(area), 0xD328, success % 2 ? 302u : 301u);
         diagnostics.clear();
-        auto sent = requests;
-        if (!std::strcmp(reason, "quest_room")) onlineQuest = true;
-        if (!std::strcmp(reason, "network_state")) set(net, 0x53388, 2);
-        if (!std::strcmp(reason, "quest_flag")) set<BYTE>(q, 0xAE3B, 1);
+        const auto sent = requests;
+        set(net, 0x53388, state);
+        set<BYTE>(q, 0xAE3B, 1);
         announce(2);
-        for (int i = 0; i < 10; ++i) step(100);
-        REQUIRE(joins == success && requests == sent && backPulseCount() == 0);
-        REQUIRE(logged(std::string("reason=") + reason + " retryable=1"));
-        resetHunter();
-        step(100);
-        REQUIRE(requests == sent + 1 && logged("hunter ready after wait elapsed_ms=1100"));
+        REQUIRE(requests == sent + 1 && logged("reason=clear net_advisory=1"));
         step(100);
         dispatched(++success);
         approvalReceived();
+        REQUIRE(logged("result=standby"));
         resetHunter();
         for (int i = 0; i < 5; ++i) step(100);
         REQUIRE(joins == success);
     }
     diagnostics.clear();
-    set(net, 0x53388, 1);
+    set(net, 0x53388, 2);
     announce();
-    step(300);
     broadcast.reset();
-    step(100);
-    resetHunter();
     step(100);
     REQUIRE(logged("leader message missing") && joins == success);
     set<BYTE>(q, 0xAE3B, 1);
@@ -990,35 +1040,21 @@ void transientChecks() {
     set(q, 0x54, 1);
     set(q, 0x4C, 9999);
     step(200);
-    REQUIRE(logged("reason=existing_quest retryable=0") && currentNumber(q) == 9999);
+    REQUIRE(logged("reason=existing_quest") && currentNumber(q) == 9999);
     resetHunter();
     step();
     REQUIRE(joins == success);
-    // Invalidate a pending menu pulse during a transient state. Requery the
-    // room on recovery so a now-full room cannot be joined from stale data.
+    // Actual quest ownership still cancels a queued Back pulse.
     menu("uGUIStartMenu");
     announce();
     step(100);
-    auto sent = requests;
-    set(net, 0x53388, 1);
+    onlineQuest = true;
     step(60);
     keyboardUpdated(keyboard);
     REQUIRE(backPulseCount() == 0);
     resetHunter();
     step(100);
-    REQUIRE(requests == sent + 1);
-    fixture(4);
-    step(100);
-    REQUIRE(joins == success && logged("result=full"));
-    diagnostics.clear();
-    set(net, 0x53388, 2);
-    announce();
-    for (int i = 0; i < 100; ++i) step(100);
-    REQUIRE(logged("local check timeout last=network_state") && logged("result=expired total_ms=10000"));
-    resetHunter();
-    step();
     REQUIRE(joins == success);
-    std::printf("Recovered %u transient states, no duplicate joins\n", success);
 }
 
 void changingState() {
@@ -1026,12 +1062,13 @@ void changingState() {
     step();
     set(net, 0x53388, 1);
     announce(1);
-    for (int i = 0; i < 200; ++i) {
+    for (int i = 0; i < 20; ++i) {
         set(net, 0x53388, (i % 2) ? 1 : -1);
         step(50);
     }
-    REQUIRE(requests <= 12 && !joins && logged("local check timeout"));
-    std::printf("200 alternating updates queries=%u joins=%u\n", requests, joins);
+    REQUIRE(requests == 1 && joins == 1 && !logged("local check timeout"));
+    approvalReceived();
+    REQUIRE(logged("result=standby"));
     resetHunter();
     broadcast.reset();
     diagnostics.clear();
@@ -1043,14 +1080,14 @@ void changingState() {
     set<BYTE>(q, 0xAE3B, 1);
     announce(1);
     const auto before = requests;
-    REQUIRE(logged("accepted=1") && logged("reason=quest_flag"));
+    REQUIRE(logged("accepted=1") && logged("quest_flag=1"));
     set(object, 8, 1u);
     step(120);
     set(object, 8, 0u);
     set<BYTE>(q, 0xAE3B, 0);
     for (int i = 0; i < 100; ++i) step(100);
     REQUIRE(logged("save state changed") && logged("save_changed=1"));
-    REQUIRE(requests == before && !joins && !backPulseCount());
+    REQUIRE(requests == before && joins == 1 && !backPulseCount());
 }
 
 void statusTime() {
@@ -1113,7 +1150,7 @@ void selectedRowOnly() {
         if (scenario == 0) set(q, 0x4C, 1234);
         if (scenario == 1) set(q, 0x54, 1);
         if (scenario == 2) set(q, 0xAE8C, 40101);
-        if (scenario == 3) set(net, 0x53388, 1);
+        if (scenario == 3) onlineQuest = true;
         if (scenario == 4) menu("uGUICommonSaveLoad");
         if (scenario == 5) menu("uGUIQuestPrepare");
         announce();
@@ -1244,6 +1281,7 @@ Address idlePair() {
 #include "standby_guards.hpp"
 #include "repeat_hunts.hpp"
 #include "host_identity.hpp"
+#include "network_replay.hpp"
 
 void idlePrepare() {
     sos.number = 66845;
@@ -1874,6 +1912,8 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "room-identity") == 0) { roomIdentity(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "host-identity") == 0) { hostIdentity(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "repeat-hunts") == 0) { repeatHunts(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "full-after-attempt") == 0) { fullAfterAttempt(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "network-replay") == 0) { networkReplay(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "changing-state") == 0) { changingState(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "transient") == 0) { transientChecks(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "multi-window") == 0) { multiWindow(); return 0; }

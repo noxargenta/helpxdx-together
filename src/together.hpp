@@ -53,7 +53,7 @@ enum class Notice { None, Boot, On, Off, Busy, Expired, Full, Failed, Joined, Un
                     PanelMissing, CancelRequested, CancelRefused, Cancelled, CancelUnconfirmed };
 enum class Action { None, Inspect, CloseMenu, Join };
 enum class Stage { Idle, Inspecting, Submitted };
-enum class Check { Pending, Menu, Ready, Full, Unavailable };
+enum class Check { Pending, Menu, Ready, Unavailable };
 
 struct Frame {
     Party party{};
@@ -64,12 +64,11 @@ struct Frame {
     Check check{};
     bool joined{};
     bool failed{};
-    bool transient{};
     bool waitingPanel{};
     bool panelMissing{};
 };
 
-enum class OfferDecision { None, PresentOnEntry, AlreadyHandled, Older, Continuous, InProgress, Busy, Reselected };
+enum class OfferDecision { None, PresentOnEntry, AlreadyHandled, Older, InProgress, Busy, Reselected };
 
 struct Step {
     Action action{};
@@ -99,7 +98,6 @@ private:
     Offer active_{};
     Ms since_{};
     Ms nextClose_{};
-    Offer visible_{};
     Seconds latestIssued_{};
     std::array<Offer, 64> history_{};
     unsigned cursor_{};

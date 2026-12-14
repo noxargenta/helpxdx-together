@@ -1,14 +1,17 @@
-# helpxdx-together 0.1.14-test
+# helpxdx-together 0.1.15-test
 
 适用于 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。空闲队员会尝试接取当前集会所所长响应的同一场 SOS，进入原版待命后自行决定出发或取消。本版已通过离线模拟，仍需双机联机验证。
 
-游戏完全退出后，所长和所有跟随的队员都安装同一份 ZIP。启动提示和 `/helpxdx status` 都显示实际加载版本。每个人都应看到 `0.1.14-test`。日志位于 `nativePC\plugins\helpxdx-together.log`，旧记录会保留，请从最新的启动行开始看。
+游戏完全退出后，所长和所有跟随的队员都安装同一份安装包。启动提示和 `/helpxdx status` 都显示实际加载版本。每个人都应看到 `0.1.15-test`。日志位于 `nativePC\plugins\helpxdx-together.log`，旧记录会保留，请从最新的启动行开始看。
+
+仓库按版本保存源码。可以从 [Git 标签](https://github.com/noxargenta/helpxdx-together/tags) 查阅每版的完整源码。GitHub 的源码 ZIP 需要先按文末说明编译。使用安装包时，直接将其中的 `nativePC` 目录合并到游戏根目录。前置为 [Stracker's Loader](https://www.nexusmods.com/monsterhunterworld/mods/1982) 及其依赖，无需单独安装 SafetyHook。
 
 ## 本次修复
 
-- 所长确认加入所选救援后，用同房间、同任务号的有效房间记录核对起算时间。首次发布后固定场次。队员仍独立查房，并在提交前复核。
-- 所长结束上一轮后，可以重新选择同一场救援。队员手动取消后，同一轮信号持续刷新不会触发重新接取。若两次发布相隔不足 15 秒且队员始终看到同一场信号，插件为防重复会跳过这次重选。队员看到信号消失或换场后，可直接响应所长的新一轮广播。
-- 保留原版待命流程。已有任务或已提交接取时跳过的新信号，恢复空闲后也不会补接。
+- 移除网络状态和任务标志的繁忙预判。只要角色在据点和集会所中，没有任务、任务房间或正在提交的请求，收到有效广播就查房。已关闭的后台任务选择窗口不会再被反复按返回。
+- 取消后无需重开插件。所长再次选择同一场时，新一轮广播可以触发跟随。旧消息重放和同一轮心跳仍会被忽略。
+- 房间缓存显示 4/4 也会尝试接取。原版请求失败后，只有同一场的记录仍显示满员才提示人数已满。原版参加资格和审批仍然有效。
+- 所长等待原版批准的上限从 15 秒延长至 30 秒。仅在所长进入对应任务房间并获准待命后才广播。信号有效期仍为 15 秒。
 
 ## 本轮测试
 
@@ -23,7 +26,7 @@
 
 这条命令只适用于本版刚跟随且面板从未确认的任务。自本次提交起最多 5 分钟有效。当前角色、集会所、区域、任务、房间、回调、审批和窗口状态都要能够核实。若面板已出现，请使用原版取消。若被拒绝或没有确认，保留日志并停止本轮测试。命令无法清理旧版本遗留的任务。
 
-已有任务、已提交接取或离开据点时会跳过。处于据点且没有任务时，任务房间、任务标志或网络状态暂时未恢复会进入等待。等待与场次核对共用 10 秒，所长信号必须一直有效。恢复后重新查询房间，短暂忙碌不会提前消耗这次机会。每轮广播最多提交一次。
+已有任务、处于任务房间、已提交接取或离开据点时会跳过本轮。查房和关闭菜单共用 10 秒，所长信号必须一直有效。每轮广播最多提交一次。
 
 ## 怎样对照几个人的日志
 
@@ -101,10 +104,11 @@
 | `host stopped`、`host cleared SOS` | 所长停止发布的原因和清除信号的记录 |
 | `follower received SOS` | 队员收到信号，`valid` 为有效性，`idle` 为空闲状态，`heartbeat_age_s` 为信号最近一次更新距今的秒数 |
 | `offer accepted reason=reselected` | 所长重新选择了以前见过的场次，队员已开始重新核验 |
-| `offer skipped` | `already_handled` 表示本轮已处理，`older_broadcast` 表示旧广播迟到，`continuous_broadcast` 表示同一场信号未中断 |
-| `present_on_entry_or_enable`、`another_follow_in_progress`、`busy_during_replacement` | 分别表示进集会所或开启时已存在的广播、正在接取其他任务、所长换场时队员忙碌 |
+| `offer skipped` | `already_handled` 表示本轮已处理，`older_broadcast` 表示旧广播迟到 |
+| `present_on_entry_or_enable`、`another_follow_in_progress`、`busy_during_replacement` | 分别表示进集会所或开启时已存在的广播、正在接取其他任务、所长换场时队员已有任务或已离开据点 |
 | `manual status`、`hunter snapshot` | 手动状态和角色检查结果。`quest_room` 是任务房间连接状态，`quest_flag` 和 `net_state` 为原版字段值，具体含义仍待实测 |
-| `hunter wait`、`hunter ready after wait` | 暂时等待的原因、恢复时已等待的毫秒数。若一直没恢复请保留 `hunter at timeout` |
+| `net_advisory=1`、`selection window 9/8/0 state=background` | 网络数值只记录，不阻止提交。后者表示已识别到后台任务选择窗口 |
+| `post-join failure` | 加入请求失败后的缓存记录。`same_room=1 full=1` 表示失败时同场缓存显示满员，无法证明拒绝的具体原因 |
 | `menu snapshot`、`protected window`、`closeable window` | 列出最多 8 个受保护窗口、4 个活动菜单及 4 个仅供诊断的菜单。`truncated=1` 表明还有其他项 |
 | `background`、`active`、`uncertain` | 普通后台菜单行数、可尝试退出的菜单行数和只记录的其他 B 状态行数 |
 | `state=advisory`、`row_selected=1` | 普通菜单的其他 B 状态或列表有选中索引，单独出现时不阻止接取 |
@@ -138,7 +142,7 @@
 | `panel_unconfirmed`、`late_panel` | 前者为面板未确认，后者为稍后观察到面板。迟到的确认也会停用备用取消 |
 | `depart_events`、`cancel_events` | 本次启动以来原版出发、取消入口的调用次数。启动行对应的 observer 为 0 时无法观测。调用次数不等于出发或取消成功次数 |
 | `manual cancel` | 记录备用取消请求、拒绝原因及原版是否已清理。只有 cleared=1 才表示已观察到清理 |
-| `follow outcome` | 后缀 04 已有任务或忙碌，05 过期，06 满员，07 失败，08 待命，09 无法核验或资格不符，0A 面板未确认 |
+| `follow outcome` | 后缀 04 已有任务、正在接取或不在据点，05 过期，06 失败后同场显示满员，07 失败，08 待命，09 无法核验或资格不符，0A 面板未确认 |
 | `disabled - ...` | 检测到版本、接口冲突或运行异常，插件已停用 |
 
 ## 行为边界

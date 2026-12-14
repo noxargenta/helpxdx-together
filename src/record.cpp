@@ -78,9 +78,9 @@ Check QuestRecord::verify(Hunt expected) const noexcept {
         number() != expected.number || start() != expected.started ||
         big<Id>(data.data() + questOffset + 8) == 0 || !capacity() || capacity() > 4)
         return Check::Unavailable;
-    const auto used = members();
-    if (!used) return Check::Unavailable;
-    if (used >= capacity()) return Check::Full;
+    // A valid lobby can still advertise its previous occupancy. Only the
+    // actual join result decides whether there is a free slot.
+    if (!members()) return Check::Unavailable;
     return Check::Ready;
 }
 } // namespace together

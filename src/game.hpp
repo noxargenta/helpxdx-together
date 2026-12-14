@@ -86,7 +86,8 @@ Resident residentBeforeOffer() noexcept;
 const char* observationReason() noexcept;
 void logObservation(Hunt hunt, Ms now, bool accepted) noexcept;
 void logMenuSnapshot(Hunt hunt, Address manager) noexcept;
-bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident, Party party);
+bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident,
+            Party party, bool& attempted);
 Menu menuState(Address manager, MenuDetail* detail = nullptr, const Resident* resident = nullptr,
                Address joinedScreen = 0);
 void requestBack(const Resident& resident, const MenuDetail& target) noexcept;

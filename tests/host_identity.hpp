@@ -37,7 +37,8 @@ void hostIdentity() {
         const auto first = *broadcast;
         if (kind == Cache::Full) {
             const auto record = parseRecord("253", blob);
-            REQUIRE(record && record->verify(first.hunt) == Check::Full);
+            REQUIRE(record && record->members() == 4 && record->capacity() == 4);
+            REQUIRE(record->verify(first.hunt) == Check::Ready);
         }
 
         // A late valid cache must not rewrite either a calibrated or a fallback offer.

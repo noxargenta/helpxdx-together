@@ -105,7 +105,14 @@ void leader() {
     clear = l.update(host, 103, 3500, true, false, true);
     CHECK(clear.send && clear.value[0] == 0);
     l.selected(host, sos, 4000);
-    CHECK(!l.update(host, 123, 21000, true, true, false).send);
+    CHECK(!l.update(host, 118, 18999, true, false, false).send && l.target() == sos);
+    CHECK(!l.update(host, 119, 19000, true, false, false).send && l.target() == sos);
+    auto late = l.update(host, 120, 20000, true, true, false);
+    CHECK(late.send && decode(late.value.data())->issued == 120);
+    CHECK(l.update(host, 135, 35000, true, true, false).send && !l.target().valid());
+    l.selected(host, sos, 36000);
+    CHECK(!l.update(host, 165, 65999, true, false, false).send && l.target() == sos);
+    CHECK(!l.update(host, 166, 66000, true, true, false).send && !l.target().valid());
 }
 
 void follower() {
@@ -125,13 +132,25 @@ void follower() {
     CHECK(t.next().notice == Notice::Joined);
     t.f.joined = false;
     CHECK(t.next().action == Action::None);
-    t.f.remote->issued++;
-    t.f.remote->pulse++;
-    CHECK(t.next().action == Action::None);
+    // Reselect the same room after one second, with no gap in visibility.
+    t.f.remote->pulse = t.f.remote->issued = t.f.now = 101;
+    auto again = t.next();
+    CHECK(again.action == Action::Inspect && again.decision == OfferDecision::Reselected);
+    CHECK(t.next().action == Action::Join);
+    t.follow.submitted(true);
+    t.f.joined = true;
+    CHECK(t.next().notice == Notice::Joined);
+    t.f.joined = false;
+    t.f.remote->pulse = t.f.now = 102;
+    CHECK(t.next().decision == OfferDecision::AlreadyHandled);
     t.f.remote->hunt.room++;
+    t.f.remote->issued = 102;
     CHECK(t.next().action == Action::Inspect);
-    t.f.check = Check::Full;
-    CHECK(t.next().notice == Notice::Full);
+    CHECK(t.next().action == Action::Join);
+    t.follow.submitted(true);
+    t.f.failed = true;
+    CHECK(t.next().notice == Notice::Failed);
+    t.f.failed = false;
     CHECK(t.next().notice == Notice::None);
 }
 
@@ -151,9 +170,12 @@ void repeatedOffers() {
     CHECK(t.next().action == Action::None);
     t.f.remote = event;
     CHECK(t.next().decision == OfferDecision::AlreadyHandled);
-    // A re-stamped, continuously visible event must stay blocked across frames.
+    // Updating only the issue time and pulse allows a fresh attempt.
     t.f.remote->pulse = t.f.remote->issued = t.f.now = 102;
-    CHECK(t.next().decision == OfferDecision::Continuous);
+    CHECK(t.next().decision == OfferDecision::Reselected);
+    CHECK(t.next().action == Action::Join);
+    t.follow.submitted(false);
+    CHECK(t.next().notice == Notice::Failed);
     CHECK(t.next().decision == OfferDecision::AlreadyHandled);
     t.f.remote.reset();
     t.next();
@@ -161,8 +183,8 @@ void repeatedOffers() {
     t.f.remote->pulse = t.f.remote->issued = t.f.now = 105;
     auto retry = t.next();
     CHECK(retry.action == Action::Inspect && retry.decision == OfferDecision::Reselected);
-    t.f.check = Check::Full;
-    CHECK(t.next().notice == Notice::Full);
+    t.f.check = Check::Unavailable;
+    CHECK(t.next().notice == Notice::Unavailable);
     t.f.remote->issued = 103;
     CHECK(t.f.remote->valid(member, 105));
     CHECK(t.next().decision == OfferDecision::Older);
@@ -232,26 +254,20 @@ void repeatedOffers() {
 
 void edgeCases() {
     Team temporary;
-    temporary.f.idle = false;
-    temporary.f.transient = true;
     temporary.inspect();
-    temporary.f.check = Check::Ready;
+    temporary.f.check = Check::Pending;
     temporary.f.tick += 300;
     CHECK(temporary.next().action == Action::None && temporary.follow.stage() == Stage::Inspecting);
-    temporary.f.idle = true;
-    temporary.f.transient = false;
+    temporary.f.check = Check::Ready;
     CHECK(temporary.next().action == Action::Join);
     temporary.follow.submitted(true);
     temporary.f.joined = true;
     CHECK(temporary.next().notice == Notice::Joined);
     CHECK(temporary.next().action == Action::None);
     Team timeout;
-    timeout.f.idle = false;
-    timeout.f.transient = true;
     timeout.inspect();
     timeout.f.tick += 10000;
     CHECK(timeout.next().notice == Notice::Expired);
-    timeout.f.idle = true;
     CHECK(timeout.next().action == Action::None);
     Team replaced;
     replaced.inspect();
@@ -259,15 +275,13 @@ void edgeCases() {
     replaced.f.remote->pulse++;
     replaced.f.check = Check::Ready;
     CHECK(replaced.next().notice == Notice::Expired);
-    CHECK(replaced.next().action == Action::None);
+    CHECK(replaced.next().action == Action::Inspect);
+    CHECK(replaced.next().action == Action::Join);
     Team stopped;
-    stopped.f.idle = false;
-    stopped.f.transient = true;
     stopped.inspect();
     CHECK(stopped.follow.command(Command::Status) == Notice::None && stopped.follow.enabled());
     CHECK(stopped.follow.command(Command::Off) == Notice::Off);
     CHECK(stopped.follow.command(Command::On) == Notice::On);
-    stopped.f.idle = true;
     CHECK(stopped.next().action == Action::None && stopped.next().action == Action::None);
     Team busy;
     busy.f.idle = false;
@@ -357,9 +371,8 @@ void group() {
             if (second == 101 && i < 2) {
                 f.joined = i == 0;
                 f.failed = i == 1;
-                f.check = i == 1 ? Check::Full : Check::Ready;
                 auto end = players[i].update(f);
-                CHECK(end.notice == (i == 0 ? Notice::Joined : Notice::Full));
+                CHECK(end.notice == (i == 0 ? Notice::Joined : Notice::Failed));
             }
         }
     }
@@ -417,8 +430,17 @@ void records() {
         r.data[1 + 47 * i] = 'B';
         r.data[40 + 47 * i] = std::uint8_t(i + 10);
         CHECK(r.members() == i + 1);
-        CHECK(r.verify(sos) == (i == 3 ? Check::Full : Check::Ready));
+        CHECK(r.verify(sos) == Check::Ready);
     }
+    CHECK(r.members() == 4 && r.capacity() == 4);
+    Team fullSnapshot;
+    fullSnapshot.inspect();
+    fullSnapshot.f.check = r.verify(sos);
+    CHECK(fullSnapshot.next().action == Action::Join);
+    fullSnapshot.follow.submitted(true);
+    fullSnapshot.f.failed = true;
+    CHECK(fullSnapshot.next().notice == Notice::Failed);
+    CHECK(fullSnapshot.next().decision == OfferDecision::AlreadyHandled);
 }
 }
 

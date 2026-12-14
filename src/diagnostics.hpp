@@ -31,7 +31,6 @@ inline const char* skipName(OfferDecision decision) noexcept {
     case OfferDecision::PresentOnEntry: return "present_on_entry_or_enable";
     case OfferDecision::AlreadyHandled: return "already_handled";
     case OfferDecision::Older: return "older_broadcast";
-    case OfferDecision::Continuous: return "continuous_broadcast";
     case OfferDecision::InProgress: return "another_follow_in_progress";
     case OfferDecision::Busy: return "busy_during_replacement";
     default: return nullptr;

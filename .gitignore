@@ -4,3 +4,5 @@ build/
 dist/
 .vs/
 *.user
+third_party/minhook/
+*.log

@@ -196,10 +196,16 @@ MenuScan scanMenus(Address manager, const Hunt* report = nullptr, Address joined
         const MenuDetail d{name, at<unsigned>(object, 0x14), at<unsigned>(object, 0x0C),
                            at<unsigned>(object, 8), object};
         if (!save && !prepare) {
-            // The post-join trace has an updating but non-drawing selection
-            // window. Exclude only that exact instance from Back handling.
-            if (object == joinedScreen && name == "uGUIQuestSelect" &&
-                d.flags == 9 && d.param == 8 && d.rno == 0) continue;
+            // A closed select window can remain registered even before a join.
+            // Do not send Back to that window or to our own completion screen.
+            if (name == "uGUIQuestSelect" && d.flags == 9 && d.param == 8 && !d.rno &&
+                (object == joinedScreen || (at<Address>(object) == base + questSelectTable &&
+                 !at<int>(object, 0x28F0) && !at<int>(object, 0x366C) && !at<Address>(object, 0x2980)))) {
+                ++scan.closeableRows;
+                ++scan.backgroundRows;
+                if (report) logHunt(*report, "selection window 9/8/0 state=background");
+                continue;
+            }
             scan.classifyMenu(d, report);
             continue;
         }

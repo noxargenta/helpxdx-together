@@ -361,12 +361,14 @@ bool eligible(Address q, Hunt hunt, const QuestRecord& record) {
     return result;
 }
 
-bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident, Party party) {
+bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident,
+            Party party, bool& attempted) {
+    attempted = false;
     const auto manager = singleton(gui);
     const auto screen = selectionScreen(manager);
     const char* reason = nullptr;
-    if (!idle(net, q)) reason = "hunter busy";
-    else if (record.verify(hunt) != Check::Ready) reason = "room changed or full";
+    if (!idle(net, q)) reason = "quest or context changed";
+    else if (record.verify(hunt) != Check::Ready) reason = "room changed";
     else if (!eligible(q, hunt, record)) reason = "eligibility rejected";
     else if (!idle(net, q)) reason = "hunter changed during eligibility check";
     else if (menuState(singleton(gui), nullptr, &resident) != Menu::None) reason = "window changed";
@@ -420,6 +422,7 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
     // Same SOS state and by-ID request as the nonzero room branch at 0x1B032C1.
     set<Byte>(net, 0x5837A2, 1);
     fn<Toggle>(markRescue)(net, true);
+    attempted = true;
     const bool queued = fn<bool (*)(Address, unsigned, Id, bool)>(joinRoom)(net, 0, hunt.room, true);
     if (!queued) {
         release(net);

@@ -78,11 +78,8 @@ struct Lookup {
     Resident resident{};
     bool saveChanged{};
     bool prepareChanged{};
-    bool deferred{};
-    Readiness previous{};
-    Ms lastChange{};
+    bool attempted{};
     Ms lastGuard{};
-    unsigned resumes{};
     char lastReason[176]{};
     std::optional<QuestRecord> record{};
 } lookup;
@@ -164,10 +161,9 @@ Party partyNow(Address net) {
 
 void reportReadiness(Hunt hunt, const Readiness& s, const char* phase) {
     logHunt(hunt, "%s area=%u quest_state=%d quest_selected=%d row_selected=%d special_selected=%d pending=%d "
-            "town=%d hall=%d quest_room=%d quest_flag=%u net_state=%d reason=%s retryable=%d",
+            "town=%d hall=%d quest_room=%d quest_flag=%u net_state=%d reason=%s net_advisory=1",
             phase, s.zone, s.questState, s.selected, s.rowSelected, s.special, s.pending,
-            s.town, s.hall, s.questRoom, s.questFlag, s.networkState, s.reason(),
-            s.canWait() && !s.ready());
+            s.town, s.hall, s.questRoom, s.questFlag, s.networkState, s.reason());
 }
 
 void showStatus(const Party& party, Address net, Address q, Address manager, Ms tick, const Event& event) {
@@ -182,7 +178,7 @@ void showStatus(const Party& party, Address net, Address q, Address manager, Ms 
         s.questRoom && s.hasQuest() && windows.prepareActive() ? "已有任务，待命面板已激活" :
         s.questRoom && s.hasQuest() ? "已进任务房，待命面板未确认" :
         s.pending ? "等待接取确认" :
-        s.hasQuest() ? "已有任务" : !s.ready() ? "当前忙碌" :
+        s.hasQuest() ? "已有任务" : s.questRoom ? "已在任务房" : !s.hall ? "未连接集会所" :
         !follower.enabled() ? "未监听救援" : party.isHost() ? "可选择救援" :
         !party.valid() ? "等待集会所确认" :
         state == Menu::Wait ? "等待窗口状态确认" : state == Menu::Back ? "有菜单开启" :
@@ -245,7 +241,7 @@ void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancell
         if (firstRoom) {
             const Hunt joinedHunt{hunt.room, firstRoom->start(), hunt.number};
             const auto match = firstRoom->verify(joinedHunt);
-            if (match == Check::Ready || match == Check::Full) verifiedStart = joinedHunt.started;
+            if (match == Check::Ready) verifiedStart = joinedHunt.started;
         }
     }
     const auto change = leader.update(party, now, tick, follower.enabled(), joined, cancelled, verifiedStart);
@@ -294,8 +290,7 @@ bool canRecheckStart(Ms now) {
 }
 
 void request(Hunt hunt, Ms now) {
-    // A hunter becoming ready again can reset tries, but not the original offer's
-    // query budget. Never reuse an earlier callback while a refresh is owed.
+    // Never reuse an earlier callback while a refresh is owed.
     lookup.requeryPending = lookup.mismatchQuery != 0 && !canRecheckStart(now);
     if (lookup.requeryPending) return;
     lookup.requested = now;
@@ -358,10 +353,6 @@ Check inspect(Address q, Hunt target, Ms tick) {
         lookup.occupancy = occupancy;
         logHunt(target, "room members=%u capacity=%u refresh=%d", record->members(),
                 record->capacity(), lookup.refreshing);
-    }
-    if (state == Check::Full) {
-        traceCheck("room full");
-        return Check::Full;
     }
     if (!lookup.received) {
         lookup.received = tick;
@@ -438,7 +429,7 @@ bool confirm(const Party& party, Hunt hunt, Address net, Address q) {
         logMenuSnapshot(hunt, singleton(gui));
         return false;
     }
-    const bool ok = submit(net, q, hunt, *verified, lookup.resident, party);
+    const bool ok = submit(net, q, hunt, *verified, lookup.resident, party, lookup.attempted);
     if (!ok) traceCheck("native submit declined");
     return ok;
 }
@@ -645,7 +636,6 @@ void update() {
     if (listening) frame.remote = steam.read(party);
     const auto local = listening ? readiness(net, q) : Readiness{};
     frame.idle = local.ready();
-    frame.transient = !frame.idle && local.canWait();
     const bool newOffer = frame.remote && (!lastOffer || !frame.remote->sameEvent(*lastOffer));
     if (newOffer) {
         const auto& o = *frame.remote;
@@ -655,38 +645,18 @@ void update() {
     }
     if (lastOffer && !frame.remote) logHunt(lastOffer->hunt, "leader offer no longer visible");
     lastOffer = frame.remote;
-    if (!local.canWait() || local.questRoom) observeMenus({}, 0, tick);
+    if (!frame.idle) observeMenus({}, 0, tick);
     if (follower.stage() == Stage::Inspecting && frame.remote && follower.tracking(*frame.remote) &&
         frame.remote->valid(party, now) && tick - lookup.began < 10000) {
         // Keep watching the frozen baseline even while waiting for a room callback.
-        if (!lookup.saveChanged && !lookup.prepareChanged &&
-            (tick - lookup.lastGuard >= 100 || (lookup.deferred && frame.idle))) {
+        if (!lookup.saveChanged && !lookup.prepareChanged && tick - lookup.lastGuard >= 100) {
             lookup.lastGuard = tick;
             MenuDetail detail{};
             if (menuState(manager, &detail, &lookup.resident) == Menu::Wait) protectionChanged(detail);
         }
         if (lookup.saveChanged || lookup.prepareChanged) {
             cancelBack();
-        } else if (frame.transient) {
-            cancelBack();
-            if ((!lookup.deferred && !lookup.resumes) ||
-                (local != lookup.previous && tick - lookup.lastChange >= 500)) {
-                reportReadiness(target, local, "hunter wait");
-                lookup.lastChange = tick;
-                lookup.previous = local;
-            }
-            lookup.deferred = true;
-        } else if (frame.idle && lookup.deferred && (!lookup.resumes || tick - lookup.requested >= 900)) {
-            lookup.deferred = false;
-            lookup.allowed = false;
-            lookup.tries = 0;
-            ++lookup.resumes;
-            lookup.refreshing = lookup.totalQueries > 0;
-            lookup.lastReason[0] = 0;
-            logHunt(target, "hunter ready after wait elapsed_ms=%llu",
-                    static_cast<unsigned long long>(tick - lookup.began));
-            request(target, tick);
-        } else if (frame.idle && !lookup.deferred) {
+        } else if (frame.idle) {
             frame.check = inspect(q, target, tick);
         }
     }
@@ -695,14 +665,20 @@ void update() {
         frame.failed = progress == JoinProgress::Failed;
         frame.waitingPanel = progress == JoinProgress::Panel;
         frame.panelMissing = progress == JoinProgress::Unconfirmed;
-        if (frame.failed) {
-            const auto record = readTarget(target.room);
-            if (record && record->verify(target) == Check::Full) frame.check = Check::Full;
-        }
     }
     const auto priorStage = follower.stage();
     const bool inspecting = priorStage == Stage::Inspecting;
-    const auto step = follower.update(frame);
+    auto step = follower.update(frame);
+    if (step.notice == Notice::Failed && lookup.attempted && lookup.hunt == step.hunt) {
+        // Both a synchronous refusal and a failed callback reach this point.
+        // Diagnose capacity only after the game has attempted this exact SOS.
+        const auto room = readTarget(step.hunt.room);
+        const bool same = room && room->verify(step.hunt) == Check::Ready;
+        const bool full = same && room->members() >= room->capacity();
+        logHunt(step.hunt, "post-join failure same_room=%d members=%u capacity=%u full=%d",
+                same, room ? room->members() : 0u, room ? room->capacity() : 0u, full);
+        if (full) step.notice = Notice::Full;
+    }
     if (priorStage != Stage::Idle && follower.stage() == Stage::Idle && step.notice == Notice::None)
         logHunt(target, "tracking stopped - hall or role changed submitted=%d", priorStage == Stage::Submitted);
     if (newOffer) {
@@ -714,7 +690,6 @@ void update() {
         logHunt(target, "SOS waiting elapsed_ms=%llu queries=%u back_requests=%u back_pulses=%u last=%s",
                 static_cast<unsigned long long>(tick - lookup.began), lookup.totalQueries, lookup.backRequests,
                 backPulseCount() - lookup.initialBackCount,
-                frame.transient ? local.reason() : lookup.deferred ? "waiting_to_refresh" :
                 lookup.lastReason[0] ? lookup.lastReason : "pending");
         reportReadiness(target, local, "hunter snapshot");
         logMenuSnapshot(target, manager);
@@ -726,9 +701,9 @@ void update() {
     if (follower.stage() != Stage::Inspecting || step.decision == OfferDecision::Older) cancelBack();
     if (inspecting && follower.stage() != Stage::Inspecting) {
         logHunt(target,
-            "SOS inspection finished - elapsed_ms=%llu queries=%u back_requests=%u back_pulses=%u resumes=%u save_changed=%d prepare_changed=%d",
+            "SOS inspection finished - elapsed_ms=%llu queries=%u back_requests=%u back_pulses=%u save_changed=%d prepare_changed=%d",
             static_cast<unsigned long long>(tick - lookup.began), lookup.totalQueries,
-            lookup.backRequests, backPulseCount() - lookup.initialBackCount, lookup.resumes,
+            lookup.backRequests, backPulseCount() - lookup.initialBackCount,
             lookup.saveChanged, lookup.prepareChanged);
     }
     if (step.notice != Notice::None) {
@@ -743,7 +718,7 @@ void update() {
                         static_cast<long long>(now) - frame.remote->pulse);
             else if (tick - lookup.began >= 10000) {
                 logHunt(target, "SOS stopped - local check timeout last=%s",
-                        frame.transient ? local.reason() : lookup.lastReason[0] ? lookup.lastReason : "pending");
+                        lookup.lastReason[0] ? lookup.lastReason : "pending");
                 reportReadiness(target, local, "hunter at timeout");
                 logMenuSnapshot(target, manager);
             }
@@ -768,14 +743,9 @@ void update() {
             lookup.resident = {};
         lookup.began = lookup.lastProgress = tick;
         lookup.initialBackCount = backPulseCount();
-        lookup.deferred = frame.transient;
-        lookup.previous = local;
-        lookup.lastChange = tick;
-        if (!lookup.deferred) {
-            logHunt(step.hunt, "checking exact SOS room");
-            request(step.hunt, tick);
-        }
-        reportReadiness(step.hunt, local, lookup.deferred ? "hunter wait" : "hunter ready");
+        logHunt(step.hunt, "checking exact SOS room");
+        request(step.hunt, tick);
+        reportReadiness(step.hunt, local, "hunter ready");
         logObservation(step.hunt, tick, lookup.resident.window != 0);
         logMenuSnapshot(step.hunt, manager);
         if (lookup.resident.window) {

@@ -17,6 +17,8 @@ bool individual(Id id) noexcept {
 constexpr Seconds lifetime = 15;
 constexpr Seconds heartbeatLimit = 4;
 constexpr Ms joinTimeout = 15000;
+// Waiting for the host's own native approval consumes no broadcast lifetime.
+constexpr Ms hostApprovalTimeout = 30000;
 constexpr Ms lookupTimeout = 10000;
 constexpr char tag[] = "HX1";
 constexpr char hex[] = "0123456789abcdef";
@@ -147,8 +149,6 @@ Step Follower::update(const Frame& f) noexcept {
     if (party_ != f.party) latestIssued_ = 0;
     const bool older = valid && f.remote->issued < latestIssued_;
     if (valid && !older) latestIssued_ = f.remote->issued;
-    const auto last = visible_;
-    if (!older) visible_ = valid ? *f.remote : Offer{};
     if (party_ != f.party || reset_ || !enabled_ || !f.party.valid() || f.party.isHost()) {
         party_ = f.party;
         reset_ = false;
@@ -157,11 +157,8 @@ Step Follower::update(const Frame& f) noexcept {
         if (valid) result.decision = OfferDecision::PresentOnEntry;
         return result;
     }
-    // A pulse never starts a new attempt. During an uninterrupted broadcast,
-    // even a changed issue time is insufficient evidence of a new selection.
-    const bool continuous = valid && !older && last.sameTarget(*f.remote) && f.remote->issued > last.issued &&
-                            f.remote->issued - last.issued < lifetime;
-    if (continuous) consume(*f.remote);
+    // The leader freezes issued, even after a failed write. A different
+    // issue time is a new selection, even if the intervening clear was missed.
     // Once the native request is committed, never issue another join or cancel somebody's quest.
     if (stage_ == Stage::Submitted) {
         const bool another = valid && !active_.sameEvent(*f.remote);
@@ -170,16 +167,16 @@ Step Follower::update(const Frame& f) noexcept {
         if (f.joined) result = finish(Notice::Joined);
         else if (f.panelMissing) result = finish(Notice::PanelMissing);
         else if (rejected_ || f.failed || (!f.waitingPanel && f.tick - since_ >= joinTimeout))
-            result = finish(f.check == Check::Full ? Notice::Full : Notice::Failed);
+            result = finish(Notice::Failed);
         if (another) result.decision = older ? OfferDecision::Older : OfferDecision::InProgress;
         return result;
     }
     if (stage_ == Stage::Inspecting) {
         // Never authorize a lookup or submission using a delayed older offer.
         // Give the current signal a chance to return within its original limit.
-        if (older && f.tick - since_ < lookupTimeout && (f.idle || f.transient))
+        if (older && f.tick - since_ < lookupTimeout && f.idle)
             return {Action::None, Notice::None, {}, OfferDecision::Older};
-        if (valid && !active_.sameEvent(*f.remote) && !f.idle && !f.transient) {
+        if (valid && !active_.sameEvent(*f.remote) && !f.idle) {
             consume(*f.remote);
             auto result = finish(Notice::Expired);
             result.decision = OfferDecision::Busy;
@@ -187,11 +184,10 @@ Step Follower::update(const Frame& f) noexcept {
         }
         if (!valid || !active_.sameEvent(*f.remote) || f.tick - since_ >= lookupTimeout)
             return finish(Notice::Expired);
-        if (!f.idle) return f.transient ? Step{} : finish(Notice::Busy);
+        if (!f.idle) return finish(Notice::Busy);
         switch (f.check) {
         case Check::Pending: return {};
         case Check::Unavailable: return finish(Notice::Unavailable);
-        case Check::Full: return finish(Notice::Full);
         case Check::Menu:
             if (f.tick < nextClose_) return {};
             nextClose_ = f.tick + 220;
@@ -204,13 +200,12 @@ Step Follower::update(const Frame& f) noexcept {
     }
     if (!valid) return {};
     if (older) return {Action::None, Notice::None, {}, OfferDecision::Older};
-    if (continuous) return {Action::None, Notice::None, {}, OfferDecision::Continuous};
     const auto old = previous(*f.remote);
     if (old && f.remote->issued <= old->issued)
         return {Action::None, Notice::None, {}, f.remote->issued == old->issued ?
                 OfferDecision::AlreadyHandled : OfferDecision::Older};
     active_ = *f.remote;
-    if (!f.idle && !f.transient) return finish(Notice::Busy);
+    if (!f.idle) return finish(Notice::Busy);
     stage_ = Stage::Inspecting;
     since_ = f.tick;
     nextClose_ = 0;
@@ -233,7 +228,7 @@ Leader::Change Leader::update(const Party& party, Seconds now, Ms tick, bool ena
     bool sameParty = party_.isHost() && party_ == party;
     if (!enabled || !sameParty || cancelled || !now ||
         (issued_ && (!inTarget || now < issued_ || now - issued_ >= lifetime)) ||
-        (!issued_ && tick - since_ >= joinTimeout)) {
+        (!issued_ && tick - since_ >= hostApprovalTimeout)) {
         bool clear = publishing() && party_.hall == party.hall && party_.me == party.me;
         *this = {};
         return {clear, {}};
