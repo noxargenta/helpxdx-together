@@ -15,6 +15,7 @@ struct Observation {
     Ms since{};
     Ms last{};
     unsigned samples{};
+    const char* reason{"no_sample"};
     bool ready() const { return samples >= 8 && last - since >= 3000; }
 } observed;
 
@@ -52,25 +53,112 @@ bool sameTown(const Resident& r, Address manager) {
         at<unsigned>(stage, 0xD328) == r.areaId;
 }
 
-Resident candidate(Party party, Address hunter) {
-    const auto manager = singleton(gui);
-    const auto stage = singleton(area);
-    if (!manager || !hunter || !stage || !party.valid()) return {};
-    const auto count = at<unsigned>(manager, 0x268);
-    const auto objects = at<Address>(manager, 0x278);
-    const auto widget = at<Address>(manager, 0x13FD0);
-    if (!objects || !widget || !count || count > 2048 || count > at<unsigned>(manager, 0x26C)) return {};
-    Resident r{};
-    for (unsigned i = 0; i < count; ++i) {
-        const auto o = at<Address>(objects, i * sizeof(Address));
-        const auto name = typeName(o);
-        if (name == "uGUIQuestPrepare" && ((at<unsigned>(o, 0x14) & 3u) ||
-                                         (at<unsigned>(o, 0x0C) & 0xEu))) return {};
-        if (name != "uGUICommonSaveLoad") continue;
-        if (r.window || at<unsigned>(o, 0x14) != 0xB || at<unsigned>(o, 0x0C) != 8) return {};
-        r = {manager, hunter, o, widget, party, at<unsigned>(stage, 0xD328), at<unsigned>(o, 8)};
+struct MenuScan {
+    Resident saves{};
+    MenuDetail unknown{}, prepare{}, back{};
+    unsigned rows{}, capacity{}, saveRows{}, prepareRows{}, duplicates{}, silent{};
+    bool valid{}, overflow{};
+
+    const char* reason() const {
+        if (!valid) return "invalid_list";
+        if (overflow) return "too_many_save_windows";
+        if (!unknown.name.empty()) return "unknown_save_state";
+        if (!prepare.name.empty()) return "quest_prepare";
+        if (!saves.widget) return "missing_widget";
+        if (!saves.count) return "no_resident_save";
+        return "ok";
     }
-    if (r.window) r.stamp = saveStamp(party.me);
+
+    // Deduplicate by identity, not by RNO (several instances can have RNO 0).
+    const char* addSave(Address object, const MenuDetail& d) {
+        auto& windows = saves.windows;
+        unsigned pos = 0;
+        while (pos < saves.count && windows[pos].object < object) ++pos;
+        if (pos < saves.count && windows[pos].object == object) {
+            if (windows[pos].rno != d.rno) {
+                unknown = d;
+                return "unknown";
+            }
+            ++duplicates;
+            return "duplicate";
+        }
+        if (saves.count == Resident::limit) {
+            overflow = true;
+            unknown = d;
+            return "overflow";
+        }
+        for (unsigned i = saves.count; i > pos; --i) windows[i] = windows[i - 1];
+        windows[pos] = {object, d.rno};
+        ++saves.count;
+        saves.window = windows[0].object;
+        saves.rno = windows[0].rno;
+        return "resident";
+    }
+};
+
+// Use one classification for idle sampling, join checks, diagnostics and Back.
+// Never stop at the first save object: another protected window may follow.
+MenuScan scanMenus(Address manager, const Hunt* report = nullptr) {
+    MenuScan scan{};
+    if (!manager) return scan;
+    scan.rows = at<unsigned>(manager, 0x268);
+    scan.capacity = at<unsigned>(manager, 0x26C);
+    const auto objects = at<Address>(manager, 0x278);
+    if (!objects || !scan.rows || scan.rows > 2048 || scan.rows > scan.capacity) return scan;
+    scan.valid = true;
+    scan.saves.manager = manager;
+    scan.saves.widget = at<Address>(manager, 0x13FD0);
+    for (unsigned i = 0; i < scan.rows; ++i) {
+        const auto object = at<Address>(objects, i * sizeof(Address));
+        const auto name = typeName(object);
+        const bool save = name == "uGUICommonSaveLoad";
+        const bool prepare = name == "uGUIQuestPrepare";
+        if (!save && !prepare && !closeable(name)) continue;
+        const MenuDetail d{name, at<unsigned>(object, 0x14), at<unsigned>(object, 0x0C),
+                           at<unsigned>(object, 8)};
+        if (!save && !prepare) {
+            // UnitParam alone must never cause a Back key press.
+            if (d.flags & 3u) scan.back = d;
+            continue;
+        }
+        if (save) ++scan.saveRows;
+        else ++scan.prepareRows;
+        const char* state;
+        if (!d.flags && !d.param) {
+            ++scan.silent;
+            state = "silent";
+        } else if (prepare) {
+            scan.prepare = d;
+            state = "blocking";
+        } else if (d.flags == 0xB && d.param == 8) {
+            state = scan.addSave(object, d);
+        } else {
+            scan.unknown = d;
+            state = "unknown";
+        }
+        if (report && scan.saveRows + scan.prepareRows <= 8)
+            logHunt(*report, "protected window %.*s flags=%X param=%X rno=%X state=%s",
+                            static_cast<int>(name.size()), name.data(), d.flags, d.param, d.rno, state);
+    }
+    return scan;
+}
+
+Resident candidate(Party party, Address hunter, const char*& reason) {
+    auto scan = scanMenus(singleton(gui));
+    reason = scan.reason();
+    auto& r = scan.saves;
+    if (!scan.valid || !r.widget || !r.count || !scan.unknown.name.empty() ||
+        !scan.prepare.name.empty()) return {};
+    const auto stage = singleton(area);
+    if (!stage) {
+        reason = "missing_area";
+        return {};
+    }
+    r.hunter = hunter;
+    r.party = party;
+    r.areaId = at<unsigned>(stage, 0xD328);
+    r.stamp = saveStamp(party.me);
+    if (!r.stamp.modified || !r.stamp.size) reason = "metadata_unavailable";
     return r;
 }
 }
@@ -83,10 +171,11 @@ void observeMenus(Party party, Address hunter, Ms tick) {
         return;
     }
     if (tick - observed.last < 250 && observed.samples) return;
-    const auto r = candidate(party, hunter);
+    const char* reason{};
+    const auto r = candidate(party, hunter, reason);
     if (!r.window || !r.stamp.modified || !r.stamp.size || r != observed.candidate ||
         tick - observed.last > 750) {
-        observed = {r, tick, tick, 1};
+        observed = {r, tick, tick, 1, reason};
         return;
     }
     observed.last = tick;
@@ -111,56 +200,48 @@ void logObservation(Hunt hunt, Ms now, bool accepted) noexcept {
     const auto gap = observed.samples ? static_cast<long long>(now - observed.last) : -1LL;
     const bool metadata = candidate.stamp.size && candidate.stamp.modified;
     logHunt(hunt,
-        "save observation candidate=%d accepted=%d samples=%u stable_ms=%llu gap_ms=%lld metadata=%s rno=%X",
+        "save observation candidate=%d accepted=%d samples=%u stable_ms=%llu gap_ms=%lld metadata=%s rno=%X resident_count=%u reason=%s",
         candidate.window != 0, accepted, observed.samples,
         static_cast<unsigned long long>(observed.last - observed.since), gap,
-        !candidate.window ? "not_checked" : metadata ? "available" : "unavailable", candidate.rno);
+        !candidate.window ? "not_checked" : metadata ? "available" : "unavailable", candidate.rno,
+        candidate.count, observed.reason);
+}
+
+void logMenuSnapshot(Hunt hunt, Address manager) noexcept {
+    const auto scan = scanMenus(manager, &hunt);
+    logHunt(hunt, "menu snapshot gui_valid=%d rows=%u capacity=%u widget=%d save_rows=%u resident_count=%u "
+                  "duplicates=%u prepare_rows=%u silent=%u reason=%s truncated=%d",
+            scan.valid, scan.rows, scan.capacity, scan.saves.widget != 0, scan.saveRows,
+            scan.saves.count, scan.duplicates, scan.prepareRows, scan.silent, scan.reason(),
+            scan.saveRows + scan.prepareRows > 8);
 }
 
 Menu menuState(Address manager, MenuDetail* detail, const Resident* resident) {
     if (detail) *detail = {};
-    if (!manager) return Menu::Wait;
-    const auto count = at<unsigned>(manager, 0x268);
-    const auto cap = at<unsigned>(manager, 0x26C);
-    const auto objects = at<Address>(manager, 0x278);
-    if (!objects || !count || count > cap || count > 2048) return Menu::Wait;
-    auto result = Menu::None;
-    bool matched = false;
-    for (unsigned i = 0; i < count; ++i) {
-        const auto object = at<Address>(objects, i * sizeof(Address));
-        const auto name = typeName(object);
-        const bool protectedWindow = name == "uGUICommonSaveLoad" || name == "uGUIQuestPrepare";
-        if (!protectedWindow && !closeable(name)) continue;
-        // UnitParam may outlive Move and Draw. It can veto an unsafe join,
-        // but by itself must never cause a back key press.
-        const auto flags = at<unsigned>(object, 0x14);
-        const auto param = at<unsigned>(object, 0x0C);
-        if (name == "uGUICommonSaveLoad" && resident && resident->window) {
-            const auto rno = at<unsigned>(object, 8);
-            if (!matched && sameTown(*resident, manager) && object == resident->window &&
-                flags == 0xB && param == 8 && rno == resident->rno) {
-                if (saveStamp(resident->party.me) == resident->stamp) {
-                    matched = true;
-                    continue;
-                }
-                if (detail) *detail = {"save metadata changed", flags, param, rno};
-                return Menu::Wait;
-            }
-            if (detail) *detail = {name, flags, param, rno};
-            return Menu::Wait;
-        }
-        const bool active = (flags & 3u) != 0;
-        const bool guard = protectedWindow && (param & 0xEu);
-        if (!active && !guard) continue;
-        if (detail) *detail = {name, flags, param, at<unsigned>(object, 8)};
-        if (protectedWindow) return Menu::Wait;
-        result = Menu::Back;
-    }
-    if (resident && resident->window && !matched) {
-        if (detail) *detail = {"save object changed"};
+    const auto scan = scanMenus(manager);
+    const auto& saves = scan.saves;
+    auto wait = [detail](MenuDetail d) {
+        if (detail) *detail = d;
         return Menu::Wait;
+    };
+    if (!scan.valid) return Menu::Wait;
+    if (!scan.unknown.name.empty()) return wait(scan.unknown);
+    if (resident && resident->window) {
+        // Check the complete save set before any temporary blocker. A different
+        // set invalidates this offer even when a prepare window is also visible.
+        if (!sameTown(*resident, manager) || !saves.count ||
+            saves.count != resident->count || saves.windows != resident->windows)
+            return wait({"save object changed"});
+        if (!resident->stamp.modified || !resident->stamp.size ||
+            saveStamp(resident->party.me) != resident->stamp)
+            return wait({"save metadata changed", 0xB, 8, saves.rno});
     }
-    return result;
+    if (!scan.prepare.name.empty()) return wait(scan.prepare);
+    if (saves.count && (!resident || !resident->window))
+        return wait({"uGUICommonSaveLoad", 0xB, 8, saves.rno});
+    if (scan.back.name.empty()) return Menu::None;
+    if (detail) *detail = scan.back;
+    return Menu::Back;
 }
 
 void requestBack(const Resident& resident) noexcept {

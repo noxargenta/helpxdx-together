@@ -1,5 +1,6 @@
 #include "game.hpp"
 #include "diagnostics.hpp"
+#include "readiness.hpp"
 
 #include <array>
 #include <atomic>
@@ -187,11 +188,27 @@ bool inTown() noexcept {
     }
 }
 
+Readiness readiness(Address net, Address q) noexcept {
+    Readiness state;
+    const auto a = singleton(area);
+    state.zone = a ? at<unsigned>(a, 0xD328) : 0u;
+    state.town = inTown();
+    if (!net || !q || !state.town) return state;
+    state.hall = inSession(net, 1);
+    if (!state.hall) return state;
+    state.questRoom = inSession(net, 0);
+    state.questState = at<int>(q, 0x54);
+    state.selected = at<int>(q, 0x4C) != -1;
+    state.rowSelected = at<int>(q, 0x12FF0) != -1;
+    state.special = at<int>(q, 0xAE8C) != -1;
+    state.pending = pending.net != 0;
+    state.questFlag = at<Byte>(q, 0xAE3B);
+    state.networkState = at<int>(net, 0x53388);
+    return state;
+}
+
 bool idle(Address net, Address q) noexcept {
-    return inTown() && net && q && inSession(net, 1) && !inSession(net, 0) &&
-        at<int>(q, 0x54) == 0 && at<int>(q, 0x4C) == -1 &&
-        at<int>(q, 0x12FF0) == -1 && at<int>(q, 0xAE8C) == -1 && !at<Byte>(q, 0xAE3B) &&
-        at<int>(net, 0x53388) == -1 && !pending.net;
+    return readiness(net, q).ready();
 }
 
 bool standby(Address net, Address q, Hunt hunt) noexcept {

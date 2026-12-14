@@ -20,8 +20,9 @@ inline unsigned huntLabel(Hunt hunt) noexcept {
 
 inline void logHunt(Hunt hunt, const char* format, ...) noexcept {
     char line[512]{};
-    const int prefix = std::snprintf(line, sizeof(line), "sos=%08X quest=%u ",
-                                     huntLabel(hunt), hunt.number);
+    const int prefix = hunt.valid() ?
+        std::snprintf(line, sizeof(line), "sos=%08X quest=%u ", huntLabel(hunt), hunt.number) :
+        std::snprintf(line, sizeof(line), "status ");
     if (prefix < 0 || static_cast<std::size_t>(prefix) >= sizeof(line)) return;
     std::va_list args;
     va_start(args, format);

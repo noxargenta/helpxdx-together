@@ -874,7 +874,7 @@ void diagnosticFlow() {
     announce(2);
     for (int i = 0; i < 200; ++i) step(50);
     REQUIRE(count("SOS waiting elapsed_ms=") == 4);
-    REQUIRE(count("follower received SOS") == 1 && diagnostics.size() < 25);
+    REQUIRE(count("follower received SOS") == 1 && count("menu snapshot") == 6 && diagnostics.size() < 42);
     REQUIRE(logged("result=expired total_ms=10000") && joins == 2);
     diagnostics.clear();
     resetHunter();
@@ -884,6 +884,189 @@ void diagnosticFlow() {
     for (int i = 0; i < 300; ++i) step(50);
     REQUIRE(count("native join waiting") == 8);
     REQUIRE(logged("native SOS status timed out") && logged("result=join_failed"));
+}
+
+void transientChecks() {
+    partyView = member;
+    step();
+    unsigned success = 0;
+    for (auto reason : {"quest_room", "network_state", "quest_flag", "row_selected"}) {
+        resetHunter();
+        set(singleton(area), 0xD328, success % 2 ? 302u : 301u);
+        diagnostics.clear();
+        auto sent = requests;
+        if (!std::strcmp(reason, "quest_room")) onlineQuest = true;
+        if (!std::strcmp(reason, "network_state")) set(net, 0x53388, 2);
+        if (!std::strcmp(reason, "quest_flag")) set<BYTE>(q, 0xAE3B, 1);
+        if (!std::strcmp(reason, "row_selected")) set(q, 0x12FF0, 0);
+        announce(2);
+        for (int i = 0; i < 10; ++i) step(100);
+        REQUIRE(joins == success && requests == sent && backPulseCount() == 0);
+        REQUIRE(logged(std::string("reason=") + reason + " retryable=1"));
+        resetHunter();
+        step(100);
+        REQUIRE(requests == sent + 1 && logged("hunter ready after wait elapsed_ms=1100"));
+        step(100);
+        dispatched(++success);
+        approvalReceived();
+        resetHunter();
+        for (int i = 0; i < 5; ++i) step(100);
+        REQUIRE(joins == success);
+    }
+    diagnostics.clear();
+    set(net, 0x53388, 1);
+    announce();
+    step(300);
+    broadcast.reset();
+    step(100);
+    resetHunter();
+    step(100);
+    REQUIRE(logged("leader message missing") && joins == success);
+    set<BYTE>(q, 0xAE3B, 1);
+    announce();
+    set(q, 0x54, 1);
+    set(q, 0x4C, 9999);
+    step(200);
+    REQUIRE(logged("reason=existing_quest retryable=0") && currentNumber(q) == 9999);
+    resetHunter();
+    step();
+    REQUIRE(joins == success);
+    // Invalidate a pending menu pulse during a transient state. Requery the
+    // room on recovery so a now-full room cannot be joined from stale data.
+    menu("uGUIStartMenu");
+    announce();
+    step(100);
+    auto sent = requests;
+    set(net, 0x53388, 1);
+    step(60);
+    keyboardUpdated(keyboard);
+    REQUIRE(backPulseCount() == 0);
+    resetHunter();
+    step(100);
+    REQUIRE(requests == sent + 1);
+    fixture(4);
+    step(100);
+    REQUIRE(joins == success && logged("result=full"));
+    diagnostics.clear();
+    set(net, 0x53388, 2);
+    announce();
+    for (int i = 0; i < 100; ++i) step(100);
+    REQUIRE(logged("local check timeout last=network_state") && logged("result=expired total_ms=10000"));
+    resetHunter();
+    step();
+    REQUIRE(joins == success);
+    std::printf("Recovered %u transient states, no duplicate joins\n", success);
+}
+
+void changingState() {
+    partyView = member;
+    step();
+    set(net, 0x53388, 1);
+    announce(1);
+    for (int i = 0; i < 200; ++i) {
+        set(net, 0x53388, (i % 2) ? 1 : -1);
+        step(50);
+    }
+    REQUIRE(requests <= 12 && !joins && logged("local check timeout"));
+    std::printf("200 alternating updates queries=%u joins=%u\n", requests, joins);
+    resetHunter();
+    broadcast.reset();
+    diagnostics.clear();
+    menu("uGUICommonSaveLoad");
+    set(object, 0x14, 0xBu);
+    set(object, 0x0C, 8u);
+    set(object, 8, 0u);
+    for (int i = 0; i < 45; ++i) step(100);
+    set<BYTE>(q, 0xAE3B, 1);
+    announce(1);
+    const auto before = requests;
+    REQUIRE(logged("accepted=1") && logged("reason=quest_flag"));
+    set(object, 8, 1u);
+    step(120);
+    set(object, 8, 0u);
+    set<BYTE>(q, 0xAE3B, 0);
+    for (int i = 0; i < 100; ++i) step(100);
+    REQUIRE(logged("save state changed") && logged("save_changed=1"));
+    REQUIRE(requests == before && !joins && !backPulseCount());
+}
+
+void statusCheck() {
+    step();
+    command(Command::Status);
+    step();
+    REQUIRE(messages.size() == 1 && messages.back().find("所长") != std::string::npos);
+    REQUIRE(logged("manual status enabled=1 role=leader"));
+    partyView = member;
+    step();
+    command(Command::Off);
+    step();
+    command(Command::Status);
+    step();
+    REQUIRE(messages.size() == 3 && messages.back().find("已关闭") != std::string::npos);
+    REQUIRE(logged("manual status enabled=0 role=follower") && logged("menu snapshot"));
+    announce();
+    step(150);
+    REQUIRE(requests == 0 && joins == 0 && !requestPending());
+    command(Command::On);
+    step();
+    announce();
+    freshRoom = false;
+    command(Command::Status);
+    step(100);
+    REQUIRE(logged("role=follower stage=inspecting") && joins == 0 && requests == 1);
+    freshRoom = true;
+    step(100);
+    dispatched(1);
+    approvalReceived();
+    REQUIRE(logged("result=standby"));
+}
+
+void multiWindow() {
+    partyView = member;
+    step();
+    menu("uGUICommonSaveLoad");
+    auto registerSave = [](unsigned i, Address obj, unsigned flags, unsigned param) {
+        set(base, 0x9000 + i * sizeof(Address), obj);
+        set(obj, 0, at<Address>(object));
+        set(obj, 8, 0u);
+        set(obj, 0x14, flags);
+        set(obj, 0x0C, param);
+    };
+    set(manager, 0x268, 4u);
+    set(manager, 0x26C, 8u);
+    registerSave(0, object, 0xBu, 8);
+    registerSave(1, object, 0xBu, 8);
+    registerSave(2, object + 0x300, 0xBu, 8);
+    registerSave(3, object + 0x600, 0, 0);
+    for (int i = 0; i < 40; ++i) step(100);
+    const auto stable = residentBeforeOffer();
+    REQUIRE(stable.window == object && stable.count == 2 && stable.rno == 0);
+    set(base, 0x9000, object + 0x300);
+    set(base, 0x9010, object);
+    announce(1);
+    step(281);
+    dispatched(1);
+    REQUIRE(logged("save_rows=4 resident_count=2 duplicates=1 prepare_rows=0 silent=1 reason=ok"));
+    REQUIRE(logged("flags=B param=8 rno=0 state=resident"));
+    REQUIRE(logged("accepted=1") && logged("room members=1 capacity=4"));
+    approvalReceived();
+    resetHunter();
+    menu("uGUICommonSaveLoad");
+    registerSave(1, object, 0xBu, 8);
+    for (int i = 0; i < 40; ++i) step(100);
+    announce(2);
+    set(object + 0x300, 0x14, 3u);
+    step(100);
+    set(object + 0x300, 0x14, 0xBu);
+    for (int i = 0; i < 99; ++i) step(100);
+    REQUIRE(joins == 1 && logged("save state changed") && logged("local check timeout"));
+    set(manager, 0x268, 5u);
+    for (unsigned i = 0; i < 5; ++i) registerSave(i, object + i * 0x300, 0xBu, 8);
+    for (int i = 0; i < 40; ++i) step(100);
+    REQUIRE(!residentBeforeOffer().window);
+    announce();
+    step(200);
+    REQUIRE(logged("reason=too_many_save_windows") && joins == 1 && backPulseCount() == 0);
 }
 
 void moreCategories() {
@@ -1032,6 +1215,10 @@ Address simulatedFunction(Address rva) noexcept {
 int main(int argc, char** argv) {
     versionGuards();
     initialize();
+    if (argc == 2 && std::strcmp(argv[1], "changing-state") == 0) { changingState(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "transient") == 0) { transientChecks(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "multi-window") == 0) { multiWindow(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "status") == 0) { statusCheck(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "diagnostics") == 0) {
         diagnosticFlow();
         return 0;

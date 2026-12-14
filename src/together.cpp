@@ -47,6 +47,7 @@ Command parseCommand(std::string_view text) noexcept {
     while (!text.empty() && space(text.front())) text.remove_prefix(1);
     if (text == "on") return Command::On;
     if (text == "off") return Command::Off;
+    if (text == "status") return Command::Status;
     return Command::Other;
 }
 
@@ -95,7 +96,7 @@ std::optional<Offer> decode(std::string_view value) noexcept {
 }
 
 Notice Follower::command(Command cmd) noexcept {
-    if (cmd == Command::Other) return Notice::None;
+    if (cmd != Command::On && cmd != Command::Off) return Notice::None;
     bool turnOn = cmd == Command::On;
     if (enabled_ != turnOn) {
         reset_ = true;
@@ -117,6 +118,8 @@ void Follower::consume(const Hunt& hunt) noexcept {
 
 Step Follower::finish(Notice result) noexcept {
     Step s{Action::None, result, active_.hunt};
+    // Only terminal decisions close an attempt. A temporary wait stays active.
+    consume(active_.hunt);
     active_ = {};
     stage_ = Stage::Idle;
     rejected_ = false;
@@ -125,6 +128,7 @@ Step Follower::finish(Notice result) noexcept {
 
 void Follower::submitted(bool ok) noexcept {
     if (stage_ != Stage::Submitted) return;
+    if (ok) consume(active_.hunt);
     rejected_ = !ok;
 }
 
@@ -146,7 +150,7 @@ Step Follower::update(const Frame& f) noexcept {
     if (stage_ == Stage::Inspecting) {
         if (!valid || !active_.sameEvent(*f.remote) || f.tick - since_ >= lookupTimeout)
             return finish(Notice::Expired);
-        if (!f.idle) return finish(Notice::Busy);
+        if (!f.idle) return f.transient ? Step{} : finish(Notice::Busy);
         switch (f.check) {
         case Check::Pending: return {};
         case Check::Unavailable: return finish(Notice::Unavailable);
@@ -163,8 +167,7 @@ Step Follower::update(const Frame& f) noexcept {
     }
     if (!valid || seen(f.remote->hunt)) return {};
     active_ = *f.remote;
-    consume(active_.hunt);
-    if (!f.idle) return finish(Notice::Busy);
+    if (!f.idle && !f.transient) return finish(Notice::Busy);
     stage_ = Stage::Inspecting;
     since_ = f.tick;
     nextClose_ = 0;

@@ -11,7 +11,7 @@ using Id = std::uint64_t;
 using Ms = std::uint64_t;
 using Seconds = std::uint32_t;
 
-enum class Command { Other, On, Off };
+enum class Command { Other, On, Off, Status };
 Command parseCommand(std::string_view text) noexcept;
 
 struct Party {
@@ -62,6 +62,7 @@ struct Frame {
     Check check{};
     bool joined{};
     bool failed{};
+    bool transient{};
 };
 
 struct Step {
@@ -75,6 +76,7 @@ public:
     bool enabled() const noexcept { return enabled_; }
     Stage stage() const noexcept { return stage_; }
     Hunt target() const noexcept { return active_.hunt; }
+    bool tracking(const Offer& offer) const noexcept { return active_.sameEvent(offer); }
     Notice command(Command cmd) noexcept;
     Step update(const Frame& frame) noexcept;
     void submitted(bool ok) noexcept;

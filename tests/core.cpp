@@ -31,6 +31,8 @@ struct Team {
 
 void commands() {
     CHECK(parseCommand("/helpxdx on") == Command::On);
+    CHECK(parseCommand(" /helpxdx status ") == Command::Status);
+    CHECK(parseCommand("/helpxdx status now") == Command::Other);
     CHECK(parseCommand(" \t/helpxdx  off \r") == Command::Off);
     for (auto s : {"", " ", "on", "/helpxdx", "/helpxdx off now", "/helpxdxoff", "x/helpxdx off", "/helpxdx off!"})
         CHECK(parseCommand(s) == Command::Other);
@@ -132,6 +134,44 @@ void follower() {
 }
 
 void edgeCases() {
+    Team temporary;
+    temporary.f.idle = false;
+    temporary.f.transient = true;
+    temporary.inspect();
+    temporary.f.check = Check::Ready;
+    temporary.f.tick += 300;
+    CHECK(temporary.next().action == Action::None && temporary.follow.stage() == Stage::Inspecting);
+    temporary.f.idle = true;
+    temporary.f.transient = false;
+    CHECK(temporary.next().action == Action::Join);
+    temporary.follow.submitted(true);
+    temporary.f.joined = true;
+    CHECK(temporary.next().notice == Notice::Joined);
+    CHECK(temporary.next().action == Action::None);
+    Team timeout;
+    timeout.f.idle = false;
+    timeout.f.transient = true;
+    timeout.inspect();
+    timeout.f.tick += 10000;
+    CHECK(timeout.next().notice == Notice::Expired);
+    timeout.f.idle = true;
+    CHECK(timeout.next().action == Action::None);
+    Team replaced;
+    replaced.inspect();
+    replaced.f.remote->issued++;
+    replaced.f.remote->pulse++;
+    replaced.f.check = Check::Ready;
+    CHECK(replaced.next().notice == Notice::Expired);
+    CHECK(replaced.next().action == Action::None);
+    Team stopped;
+    stopped.f.idle = false;
+    stopped.f.transient = true;
+    stopped.inspect();
+    CHECK(stopped.follow.command(Command::Status) == Notice::None && stopped.follow.enabled());
+    CHECK(stopped.follow.command(Command::Off) == Notice::Off);
+    CHECK(stopped.follow.command(Command::On) == Notice::On);
+    stopped.f.idle = true;
+    CHECK(stopped.next().action == Action::None && stopped.next().action == Action::None);
     Team busy;
     busy.f.idle = false;
     CHECK(busy.next().notice == Notice::Busy);

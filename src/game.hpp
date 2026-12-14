@@ -40,16 +40,27 @@ struct SaveStamp {
 };
 SaveStamp saveStamp(Id me) noexcept;
 struct Resident {
+    struct Window {
+        Address object{};
+        unsigned rno{};
+        bool operator==(const Window&) const = default;
+    };
     Address manager{}, hunter{}, window{}, widget{};
     Party party{};
     unsigned areaId{}, rno{};
     SaveStamp stamp{};
+    // Sorted by object so GUI-list reordering cannot change a stable sample.
+    // window and rno mirror the first entry for single-window callers.
+    static constexpr unsigned limit = 4;
+    unsigned count{};
+    std::array<Window, limit> windows{};
     bool operator==(const Resident&) const = default;
 };
 void observeMenus(Party party, Address hunter, Ms tick);
 Resident residentBeforeOffer() noexcept;
 const char* observationReason() noexcept;
 void logObservation(Hunt hunt, Ms now, bool accepted) noexcept;
+void logMenuSnapshot(Hunt hunt, Address manager) noexcept;
 bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident);
 Menu menuState(Address manager, MenuDetail* detail = nullptr, const Resident* resident = nullptr);
 void requestBack(const Resident& resident) noexcept;

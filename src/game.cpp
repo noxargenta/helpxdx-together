@@ -1,5 +1,6 @@
 #include "game.hpp"
 #include "diagnostics.hpp"
+#include "readiness.hpp"
 
 #include <array>
 #include <atomic>
@@ -68,6 +69,11 @@ struct Lookup {
     unsigned occupancy{};
     Resident resident{};
     bool saveChanged{};
+    bool deferred{};
+    Readiness previous{};
+    Ms lastChange{};
+    Ms lastGuard{};
+    unsigned resumes{};
     char lastReason[176]{};
     std::optional<QuestRecord> record{};
 } lookup;
@@ -85,6 +91,16 @@ void traceCheck(const char* reason, const MenuDetail* detail = nullptr) {
     std::memcpy(lookup.lastReason, text, sizeof(text));
     logHunt(lookup.hunt, "%s elapsed_ms=%llu", text,
             static_cast<unsigned long long>(tickMs() - lookup.began));
+}
+
+bool saveStateChanged(const MenuDetail& detail) {
+    if (!lookup.resident.window || (detail.name != "uGUICommonSaveLoad" &&
+        detail.name != "save object changed" && detail.name != "save metadata changed"))
+        return false;
+    lookup.saveChanged = true;
+    cancelBack();
+    traceCheck("save state changed", &detail);
+    return true;
 }
 
 void message(Notice n, Hunt hunt = {}) {
@@ -125,6 +141,42 @@ Party partyNow(Address net) {
     Party p = steam.party(at<Id>(net, 0x54228));
     if (p.valid() && p.isHost() != fn<bool (*)(Address, unsigned)>(isLeader)(net, 1)) return {};
     return p;
+}
+
+void reportReadiness(Hunt hunt, const Readiness& s, const char* phase) {
+    logHunt(hunt, "%s area=%u quest_state=%d quest_selected=%d row_selected=%d special_selected=%d pending=%d "
+            "town=%d hall=%d quest_room=%d quest_flag=%u net_state=%d reason=%s retryable=%d",
+            phase, s.zone, s.questState, s.selected, s.rowSelected, s.special, s.pending,
+            s.town, s.hall, s.questRoom, s.questFlag, s.networkState, s.reason(),
+            s.canWait() && !s.ready());
+}
+
+void showStatus(const Party& party, Address net, Address q, Address manager, Ms tick) {
+    const auto s = readiness(net, q);
+    const char* role = !party.valid() ? "未确认集会所" : party.isHost() ? "所长" : "队员";
+    const bool checking = follower.stage() == Stage::Inspecting;
+    const auto baseline = checking ? lookup.resident : residentBeforeOffer();
+    const bool accepted = baseline.window && baseline.party == party;
+    const auto state = menuState(manager, nullptr, accepted ? &baseline : nullptr);
+    const char* info = !s.town ? "不在据点" : s.pending ? "等待接取确认" :
+        s.hasQuest() ? "已有任务" : !s.ready() ? "当前忙碌" :
+        !follower.enabled() ? "未监听救援" : party.isHost() ? "可选择救援" :
+        !party.valid() ? "等待集会所确认" :
+        state == Menu::Wait ? "等待窗口状态确认" : state == Menu::Back ? "有菜单开启" :
+        checking ? "正在核对救援" : "空闲";
+    char text[256]{};
+    std::snprintf(text, sizeof(text), "[helpxdx-together] 0.1.9 %s，%s，%s。已记录诊断。",
+                  follower.enabled() ? "已开启" : "已关闭", role, info);
+    fn<void (*)(Address, const char*, float, int, bool)>(localMessage)(
+        singleton(chat), text, 0.0f, -1, true);
+    const auto hunt = party.isHost() ? leader.target() : follower.target();
+    logHunt(hunt, "manual status enabled=%d role=%s stage=%s menu=%s", follower.enabled(),
+            !party.valid() ? "unconfirmed" : party.isHost() ? "leader" : "follower",
+            checking ? "inspecting" : follower.stage() == Stage::Submitted ? "submitted" : "idle",
+            state == Menu::Wait ? "wait" : state == Menu::Back ? "back" : "clear");
+    reportReadiness(hunt, s, "hunter snapshot");
+    logObservation(hunt, tick, accepted);
+    logMenuSnapshot(hunt, manager);
 }
 
 void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancelled) {
@@ -238,13 +290,7 @@ Check inspect(Address q, Hunt target, Ms tick) {
         traceCheck("closing menu", &detail);
         return Check::Menu;
     case Menu::Wait:
-        if (lookup.resident.window && (detail.name == "uGUICommonSaveLoad" ||
-                                       detail.name == "save object changed" ||
-                                       detail.name == "save metadata changed")) {
-            lookup.saveChanged = true;
-            traceCheck("save state changed", &detail);
-            return Check::Pending;
-        }
+        if (saveStateChanged(detail)) return Check::Pending;
         traceCheck(detail.name.empty() ? "GUI list unavailable" : "waiting for window", &detail);
         return Check::Pending;
     case Menu::None: break;
@@ -269,7 +315,7 @@ bool confirm(const Party& party, Hunt hunt, Address net, Address q) {
         return false;
     }
     auto latest = steam.read(current);
-    if (!latest || !latest->valid(current, steam.now()) || latest->hunt != hunt) {
+    if (!latest || !latest->valid(current, steam.now()) || latest->hunt != hunt || !follower.tracking(*latest)) {
         traceCheck("offer changed before submit");
         return false;
     }
@@ -419,6 +465,10 @@ void update() {
     auto now = party.valid() ? steam.now() : 0;
     Event event;
     while (inbox.pop(event)) {
+        if (event.cmd == Command::Status) {
+            showStatus(party, net, q, manager, tick);
+            continue;
+        }
         if (event.cmd != Command::Other) {
             if (event.cmd == Command::Off && follower.target().valid())
                 logHunt(follower.target(), "tracking stopped - command off submitted=%d",
@@ -454,8 +504,11 @@ void update() {
     const auto target = follower.target();
     const bool failed = requestFailed(net, q, tick);
     Frame frame{party, now, tick};
-    if (follower.enabled() && party.valid() && !party.isHost()) frame.remote = steam.read(party);
-    frame.idle = follower.enabled() && party.valid() && !party.isHost() && idle(net, q);
+    const bool listening = follower.enabled() && party.valid() && !party.isHost();
+    if (listening) frame.remote = steam.read(party);
+    const auto local = listening ? readiness(net, q) : Readiness{};
+    frame.idle = local.ready();
+    frame.transient = !frame.idle && local.canWait();
     const bool newOffer = frame.remote && (!lastOffer || !frame.remote->sameEvent(*lastOffer));
     if (newOffer) {
         const auto& o = *frame.remote;
@@ -465,10 +518,39 @@ void update() {
     }
     if (lastOffer && !frame.remote) logHunt(lastOffer->hunt, "leader offer no longer visible");
     lastOffer = frame.remote;
-    if (!frame.idle) observeMenus({}, 0, tick);
-    if (follower.stage() == Stage::Inspecting && frame.idle && frame.remote &&
-        frame.remote->hunt == target && frame.remote->valid(party, now)) {
-        frame.check = inspect(q, target, tick);
+    if (!local.canWait() || local.questRoom) observeMenus({}, 0, tick);
+    if (follower.stage() == Stage::Inspecting && frame.remote && follower.tracking(*frame.remote) &&
+        frame.remote->valid(party, now) && tick - lookup.began < 10000) {
+        if (!lookup.saveChanged && lookup.resident.window && (frame.transient || lookup.deferred) &&
+            (tick - lookup.lastGuard >= 100 || frame.idle)) {
+            lookup.lastGuard = tick;
+            MenuDetail detail{};
+            if (menuState(manager, &detail, &lookup.resident) == Menu::Wait) saveStateChanged(detail);
+        }
+        if (lookup.saveChanged) {
+            cancelBack();
+        } else if (frame.transient) {
+            cancelBack();
+            if ((!lookup.deferred && !lookup.resumes) ||
+                (local != lookup.previous && tick - lookup.lastChange >= 500)) {
+                reportReadiness(target, local, "hunter wait");
+                lookup.lastChange = tick;
+                lookup.previous = local;
+            }
+            lookup.deferred = true;
+        } else if (frame.idle && lookup.deferred && (!lookup.resumes || tick - lookup.requested >= 900)) {
+            lookup.deferred = false;
+            lookup.allowed = false;
+            lookup.tries = 0;
+            ++lookup.resumes;
+            lookup.refreshing = lookup.totalQueries > 0;
+            lookup.lastReason[0] = 0;
+            logHunt(target, "hunter ready after wait elapsed_ms=%llu",
+                    static_cast<unsigned long long>(tick - lookup.began));
+            request(target, tick);
+        } else if (frame.idle && !lookup.deferred) {
+            frame.check = inspect(q, target, tick);
+        }
     }
     if (follower.stage() == Stage::Submitted) {
         frame.joined = standby(net, q, target);
@@ -491,7 +573,11 @@ void update() {
         lookup.lastProgress = tick;
         logHunt(target, "SOS waiting elapsed_ms=%llu queries=%u back_requests=%u back_pulses=%u last=%s",
                 static_cast<unsigned long long>(tick - lookup.began), lookup.totalQueries, lookup.backRequests,
-                backPulseCount() - lookup.initialBackCount, lookup.lastReason[0] ? lookup.lastReason : "pending");
+                backPulseCount() - lookup.initialBackCount,
+                frame.transient ? local.reason() : lookup.deferred ? "waiting_to_refresh" :
+                lookup.lastReason[0] ? lookup.lastReason : "pending");
+        reportReadiness(target, local, "hunter snapshot");
+        logMenuSnapshot(target, manager);
     }
     // A consumed broadcast can remain visible while the player is already idle.
     // Do not use the first frame of a new offer to establish the baseline.
@@ -500,9 +586,9 @@ void update() {
     if (follower.stage() != Stage::Inspecting) cancelBack();
     if (inspecting && follower.stage() != Stage::Inspecting) {
         logHunt(target,
-            "SOS inspection finished - elapsed_ms=%llu queries=%u back_requests=%u back_pulses=%u",
+            "SOS inspection finished - elapsed_ms=%llu queries=%u back_requests=%u back_pulses=%u resumes=%u save_changed=%d",
             static_cast<unsigned long long>(tick - lookup.began), lookup.totalQueries,
-            lookup.backRequests, backPulseCount() - lookup.initialBackCount);
+            lookup.backRequests, backPulseCount() - lookup.initialBackCount, lookup.resumes, lookup.saveChanged);
     }
     if (step.notice != Notice::None) {
         if (step.notice == Notice::Expired) {
@@ -512,14 +598,16 @@ void update() {
                 logHunt(target, "SOS stopped - stale heartbeat or offer age_s=%lld heartbeat_age_s=%lld",
                         static_cast<long long>(now) - frame.remote->issued,
                         static_cast<long long>(now) - frame.remote->pulse);
-            else if (tick - lookup.began >= 10000) logHunt(target, "SOS stopped - local check timeout");
+            else if (tick - lookup.began >= 10000) {
+                logHunt(target, "SOS stopped - local check timeout last=%s",
+                        frame.transient ? local.reason() : lookup.lastReason[0] ? lookup.lastReason : "pending");
+                reportReadiness(target, local, "hunter at timeout");
+                logMenuSnapshot(target, manager);
+            }
             else logHunt(target, "SOS stopped - leader offer replaced");
         }
         if (step.notice == Notice::Busy) {
-            const auto stage = singleton(area);
-            logHunt(step.hunt, "hunter busy area=%u quest_state=%d quest_selected=%d row_selected=%d special_selected=%d pending=%d",
-                    stage ? at<unsigned>(stage, 0xD328) : 0u, at<int>(q, 0x54), at<int>(q, 0x4C) != -1,
-                    at<int>(q, 0x12FF0) != -1, at<int>(q, 0xAE8C) != -1, requestPending());
+            reportReadiness(step.hunt, local, "hunter busy");
         }
         message(step.notice, step.hunt);
         logHunt(step.hunt, "follow outcome (0x%08X) result=%s total_ms=%llu",
@@ -535,9 +623,16 @@ void update() {
             lookup.resident = {};
         lookup.began = lookup.lastProgress = tick;
         lookup.initialBackCount = backPulseCount();
-        logHunt(step.hunt, "checking exact SOS room");
-        request(step.hunt, tick);
+        lookup.deferred = frame.transient;
+        lookup.previous = local;
+        lookup.lastChange = tick;
+        if (!lookup.deferred) {
+            logHunt(step.hunt, "checking exact SOS room");
+            request(step.hunt, tick);
+        }
+        reportReadiness(step.hunt, local, lookup.deferred ? "hunter wait" : "hunter ready");
         logObservation(step.hunt, tick, lookup.resident.window != 0);
+        logMenuSnapshot(step.hunt, manager);
         if (lookup.resident.window) logHunt(step.hunt, "SOS check - stable save UI observed before offer");
         else {
             logHunt(step.hunt, "SOS check - no stable save UI before offer");
