@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "frame_hook.hpp"
 
 #include <safetyhook.hpp>
 #include <array>
@@ -27,11 +28,17 @@ int onFault(DWORD code) noexcept {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
-void mainUpdate(Address main) {
+void updateIfReady() {
     if (running()) {
         __try { update(); }
         __except (onFault(GetExceptionCode())) { fault(GetExceptionCode()); }
     }
+}
+
+void sharedUpdate(SafetyHookContext&) { updateIfReady(); }
+
+void mainUpdate(Address main) {
+    updateIfReady();
     originalMain(main);
 }
 
@@ -78,7 +85,10 @@ void scanKeyboard(Address keyboard) {
     }
 }
 
-using Hooks = std::array<SafetyHookInline, 5>;
+struct Hooks {
+    std::array<SafetyHookInline, 5> slots;
+    SafetyHookMid shared;
+};
 
 template<class Fn>
 bool prepare(SafetyHookInline& slot, Address rva, Fn hook, Fn& trampoline) {
@@ -94,26 +104,60 @@ bool prepare(SafetyHookInline& slot, Address rva, Fn hook, Fn& trampoline) {
     return trampoline != nullptr;
 }
 
-bool activate() {
+bool activate(const Startup& config) {
     auto hooks = std::make_unique<Hooks>();
-    auto& slots = *hooks;
+    auto& slots = hooks->slots;
     if (!prepare(slots[0], sendText, &send, originalChat) ||
         !prepare(slots[1], joinResult, &join, originalJoin) ||
-        !prepare(slots[2], getRecord, &record, originalRecord) ||
-        !prepare(slots[3], keyboardScan, &scanKeyboard, originalKeyboard) ||
-        !prepare(slots[4], mainTick, &mainUpdate, originalMain)) return false;
+        !prepare(slots[2], getRecord, &record, originalRecord)) return false;
+    auto& shared = hooks->shared;
+    if (config.main == MainPath::Original) {
+        if (!prepare(slots[4], mainTick, &mainUpdate, originalMain)) return false;
+    } else if (config.main == MainPath::Shared) {
+        if (!prepareShared(shared, sharedUpdate)) {
+            log("main update - shared hook unavailable at RVA", mainBody);
+            return false;
+        }
+    } else return false;
+    features = config.available;
+    if (features.keyboard && !prepare(slots[3], keyboardScan, &scanKeyboard, originalKeyboard)) {
+        slots[3].reset();
+        features.keyboard = false;
+    }
+    if (inspectStartup(self) != config) {
+        log("startup - interfaces changed during initialization");
+        return false;
+    }
 
     // The DLL is pinned. Keep the trampolines alive through process teardown,
     // including if another thread is already in a pass-through hook on failure.
     (void)hooks.release();
     for (auto& slot : slots) {
+        if (!slot) continue;
         if (auto status = slot.enable(); !status) {
             log("activation failed at RVA", static_cast<std::uint32_t>(slot.target_address() - base));
             log("SafetyHook error code plus one", 1u + status.error().type);
-            for (auto& previous : slots) (void)previous.disable();
+            if (&slot == &slots[3]) {
+                features.keyboard = false;
+                continue;
+            }
+            for (auto& previous : slots) if (previous.enabled()) (void)previous.disable();
             return false;
         }
     }
+    if (shared) {
+        if (inspectMain() != MainPath::Shared || !shared.enable()) {
+            log("activation failed at shared main RVA", mainBody);
+            for (auto& slot : slots) if (slot.enabled()) (void)slot.disable();
+            return false;
+        }
+        log("main update - shared entry compatibility active");
+    }
+    if (!features.keyboard) log("optional - close menus manually");
+    if (!features.names) log("optional - generic quest messages");
+    if (!features.investigations) log("optional - investigations unavailable");
+    if (!features.special) log("optional - special quests unavailable");
+    if (!features.expeditions) log("optional - expedition details unavailable");
     return true;
 }
 
@@ -126,23 +170,44 @@ DWORD WINAPI initialize(void*) {
     HMODULE pinned{};
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                             reinterpret_cast<LPCWSTR>(self), &pinned)) return 0;
-    log("helpxdx-together 0.1.5-test - checking 15.23.00");
-    // Give the loader and previously installed plugins time to finish starting.
-    Sleep(2500);
-    const auto category = inspectCategory(self);
-    switch (category) {
+    log("helpxdx-together 0.1.6-test - checking 15.23.00");
+    // Do not patch while a loader is still updating the interfaces. All retries
+    // happen before any hook is enabled, on the initialization thread only.
+    StartupSamples samples;
+    bool stable = false;
+    Sleep(2000);
+    for (unsigned i = 0; i <= 32; ++i) {
+        if (i) Sleep(250);
+        if (samples.observe(inspectStartup(self))) {
+            stable = true;
+            break;
+        }
+        if (i == 2) log("startup - waiting for stable interfaces");
+    }
+    const auto& config = samples.previous;
+    switch (config.category) {
     case CategoryStatus::QuestLoader: log("quest category - QuestLoader compatibility active"); break;
     case CategoryStatus::UnknownOwner: log("quest category - unrecognized redirect owner"); break;
     case CategoryStatus::InvalidCaller: log("quest category - caller mismatch"); break;
     case CategoryStatus::UnknownEntry: log("quest category - unrecognized entry"); break;
     default: break;
     }
-    if (const auto where = mismatch(category)) {
-        log("disabled - expected code not present at RVA", static_cast<std::uint32_t>(where));
+    switch (config.main) {
+    case MainPath::UnknownEntry: log("main update - unrecognized entry"); break;
+    case MainPath::InvalidTarget: log("main update - unexpected redirect target"); break;
+    case MainPath::ChangedBody: log("main update - shared location changed", mainBody); break;
+    default: break;
+    }
+    if (config.blocked) {
+        log("disabled - expected code not present at RVA", static_cast<std::uint32_t>(config.blocked));
+        return 0;
+    }
+    if (!stable) {
+        log("disabled - interfaces did not stabilize");
         return 0;
     }
     try {
-        if (!activate()) {
+        if (!activate(config)) {
             log("disabled - activating hooks failed");
             return 0;
         }

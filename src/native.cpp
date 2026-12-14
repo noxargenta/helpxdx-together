@@ -54,6 +54,12 @@ bool checkSelection(Address q, const QuestRecord& record) {
         log("eligibility - unknown category", static_cast<unsigned>(type));
         return false;
     }
+    if ((type == 2 && !features.investigations) ||
+        ((type == 4 || type == 9) && !features.special) ||
+        (type == 9 && !features.expeditions)) {
+        log("eligibility - optional quest interface unavailable", static_cast<unsigned>(type));
+        return false;
+    }
     row.category = type;
     row.ui.fill(0);
     row.decoded.fill(0);

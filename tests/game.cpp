@@ -140,6 +140,55 @@ void versionGuards() {
     redirect(relay);
     REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::QuestLoader);
     REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == 0);
+    // Exercise both reported conflicts on a single simulated installation.
+    const auto mainEntry = base + mainTick;
+    std::memcpy(image.data() + mainBody, mainBodyPattern.data(), mainBodyPattern.size());
+    const auto initial = inspectStartup(nullptr, fixture);
+    REQUIRE(initial.main == MainPath::Original && initial.blocked == 0);
+    StartupSamples samples;
+    REQUIRE(!samples.observe(initial));
+    REQUIRE(!samples.observe(initial));
+    set<BYTE>(mainEntry, 0, 0xE9);
+    set<int>(mainEntry, 1, 0);
+    const auto invalid = inspectStartup(nullptr, fixture);
+    REQUIRE(invalid.main == MainPath::InvalidTarget && invalid.blocked == mainTick);
+    for (int n = 0; n < 33; ++n) REQUIRE(!samples.observe(invalid));
+    set<unsigned short>(mainEntry, 0, 0x25FF);
+    set<unsigned>(mainEntry, 2, 0);
+    set<Address>(mainEntry, 6, reinterpret_cast<Address>(&versionGuards));
+    const auto shared = inspectStartup(nullptr, fixture);
+    REQUIRE(shared.main == MainPath::Shared && shared.category == CategoryStatus::QuestLoader);
+    REQUIRE(shared.available == Features{} && shared.blocked == 0);
+    REQUIRE(!samples.observe(shared));
+    REQUIRE(!samples.observe(shared));
+    REQUIRE(samples.observe(shared));
+    image[mainBody + 12] ^= 1;
+    REQUIRE(inspectMain() == MainPath::ChangedBody);
+    REQUIRE(inspectStartup(nullptr, fixture).blocked == mainTick);
+    image[mainBody + 12] ^= 1;
+    image[mainTick] = 0xCC;
+    REQUIRE(inspectMain() == MainPath::UnknownEntry);
+    REQUIRE(inspectStartup(nullptr, fixture).blocked == mainTick);
+    std::memcpy(image.data() + mainTick, mainPrologue.data(), mainPrologue.size());
+    set<unsigned short>(mainEntry, 12, 0);
+    REQUIRE(inspectStartup(nullptr, fixture) == initial);
+    for (auto offset : {keyboardScan, questName, investigationAccept, questMap, expeditionFill}) {
+        image[offset] ^= 1;
+    }
+    auto limited = inspectStartup(nullptr, fixture);
+    REQUIRE(!limited.blocked && !limited.available.keyboard && !limited.available.names);
+    REQUIRE(!limited.available.investigations && !limited.available.special && !limited.available.expeditions);
+    image[canJoin] ^= 1;
+    REQUIRE(inspectStartup(nullptr, fixture).blocked == canJoin);
+    image[canJoin] ^= 1;
+    for (auto offset : {keyboardScan, questName, investigationAccept, questMap, expeditionFill}) {
+        image[offset] ^= 1;
+    }
+    image[keyboardReturn - 5] ^= 1;
+    limited = inspectStartup(nullptr, fixture);
+    REQUIRE(!limited.blocked && !limited.available.keyboard && limited.available.names);
+    image[keyboardReturn - 5] ^= 1;
+    REQUIRE(inspectStartup(nullptr, fixture) == initial);
     image[questCategory+5] ^= 1;
     REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::UnknownEntry);
     REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == questCategory);
@@ -581,6 +630,43 @@ void inactiveMenus() {
     }
 }
 
+void reducedInterfaces() {
+    features = {false, false, false, false, false};
+    partyView = member;
+    step();
+    menu("uGUIKitchen01");
+    announce(2);
+    for (int i = 0; i < 5; ++i) {
+        step(100);
+        keyboardUpdated(keyboard);
+    }
+    REQUIRE(logged("waiting for manual close") && backPulseCount() == 0 && joins == 0);
+    menu("uGUIHudItemBase");
+    step(100);
+    dispatched(1);
+    approvalReceived();
+    REQUIRE(messages.back() == "[helpxdx-together] 已跟随所长接取救援任务，请自行确认出发。");
+    for (const int blockedType : {2, 4, 9}) {
+        resetHunter();
+        category = blockedType;
+        announce(2);
+        step(100);
+        REQUIRE(!requestPending() && joins == 1 && currentNumber(q) == 0xFFFFFFFFu);
+        REQUIRE(logged("optional quest interface unavailable"));
+    }
+    resetHunter();
+    category = 3;
+    menu("uGUICommonSaveLoad");
+    announce(2);
+    for (int i = 0; i < 100; ++i) step(100);
+    REQUIRE(backPulseCount() == 0 && joins == 1 && logged("local check timeout"));
+    resetHunter();
+    announce(2);
+    step(100);
+    dispatched(2);
+    approvalReceived();
+}
+
 void moreCategories() {
     for (auto example : {std::pair{2, 30017u}, {4, 40101u}, {9, 49101u}, {12, 10150u}}) {
         resetHunter();
@@ -722,6 +808,10 @@ Address simulatedFunction(Address rva) noexcept {
 int main(int argc, char** argv) {
     versionGuards();
     initialize();
+    if (argc == 2 && std::strcmp(argv[1], "reduced") == 0) {
+        reducedInterfaces();
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "inactive-menus") == 0) {
         inactiveMenus();
         return 0;

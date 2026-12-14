@@ -91,8 +91,8 @@ void message(Notice n, Hunt hunt = {}) {
     case Notice::Unavailable: body = "跟随失败，无法核实救援场次或不满足参加条件。"; break;
     case Notice::Failed: body = "跟随失败，请查看游戏的任务状态。"; break;
     case Notice::Joined: {
-        const char* name = fn<const char* (*)(Address, unsigned, int)>(questName)(
-            singleton(quest), hunt.number, 0);
+        const char* name = features.names ? fn<const char* (*)(Address, unsigned, int)>(questName)(
+            singleton(quest), hunt.number, 0) : nullptr;
         if (name && name[0] && strnlen(name, 200) < 200) {
             std::snprintf(text, sizeof(text),
                 "[helpxdx-together] 已跟随所长接取「%s」，请自行确认出发。", name);
@@ -185,6 +185,10 @@ Check inspect(Address q, Hunt target, Ms tick) {
     MenuDetail detail{};
     switch (menuState(singleton(gui), &detail)) {
     case Menu::Back:
+        if (!features.keyboard) {
+            traceCheck("waiting for manual close", &detail);
+            return Check::Pending;
+        }
         traceCheck("closing menu", &detail);
         return Check::Menu;
     case Menu::Wait:

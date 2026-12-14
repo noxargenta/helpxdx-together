@@ -43,6 +43,40 @@ Address readRelay(Address p) noexcept {
 
 const CategoryProbe localCategoryProbe{&sameDirectoryQuestLoader, &readRelay};
 
+MainPath inspectMain() noexcept {
+    const auto entry = base + mainTick;
+    const auto bytes = reinterpret_cast<const char*>(entry);
+    if (!std::memcmp(bytes, mainPrologue.data(), mainPrologue.size())) return MainPath::Original;
+    Address target{};
+    if (at<BYTE>(entry) == 0xE9) {
+        // MinHook preserves the tail. SafetyHook pads the two relocated instructions.
+        const bool tail = !std::memcmp(bytes + 5, mainPrologue.data() + 5, mainPrologue.size() - 5);
+        const bool padded = at<unsigned>(entry, 5) == 0x90909090u &&
+            !std::memcmp(bytes + 9, mainPrologue.data() + 9, mainPrologue.size() - 9);
+        if (!tail && !padded) return MainPath::UnknownEntry;
+        target = entry + 5 + at<std::int32_t>(entry, 1);
+    } else if (at<std::uint16_t>(entry) == 0x25FF && at<unsigned>(entry, 2) == 0) {
+        target = at<Address>(entry, 6);
+    } else return MainPath::UnknownEntry;
+
+    // Do not call or modify the other plugin's destination.
+    MEMORY_BASIC_INFORMATION info{};
+    if (!executable(target, 1, info) || reinterpret_cast<Address>(info.AllocationBase) == base ||
+        (info.Type != MEM_PRIVATE && info.Type != MEM_IMAGE)) return MainPath::InvalidTarget;
+    if (std::memcmp(reinterpret_cast<const void*>(base + mainBody),
+                    mainBodyPattern.data(), mainBodyPattern.size())) return MainPath::ChangedBody;
+    return MainPath::Shared;
+}
+
+Startup inspectStartup(HMODULE self, const CategoryProbe& probe) noexcept {
+    Startup state;
+    state.main = inspectMain();
+    state.category = inspectCategory(self, probe);
+    state.blocked = mismatch(state.category, &state.available);
+    if (state.main != MainPath::Original && state.main != MainPath::Shared) state.blocked = mainTick;
+    return state;
+}
+
 CategoryStatus inspectCategory(HMODULE self, const CategoryProbe& probe) noexcept {
     constexpr Address categoryCall = 0x11453DE; // uGUIQuestSelect eligibility check
     const auto entry = base + questCategory;
