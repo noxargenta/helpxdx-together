@@ -23,7 +23,7 @@ unsigned currentNumber(Address q) noexcept;
 bool inTown() noexcept;
 bool idle(Address net, Address q) noexcept;
 bool standby(Address net, Address q, Hunt hunt) noexcept;
-bool eligible(Address q, const QuestRecord& record);
+bool eligible(Address q, Hunt hunt, const QuestRecord& record);
 bool requestFailed(Address net, Address q, Ms now);
 bool requestPending() noexcept;
 enum class Menu { None, Back, Wait };
@@ -49,6 +49,7 @@ struct Resident {
 void observeMenus(Party party, Address hunter, Ms tick);
 Resident residentBeforeOffer() noexcept;
 const char* observationReason() noexcept;
+void logObservation(Hunt hunt, Ms now, bool accepted) noexcept;
 bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident);
 Menu menuState(Address manager, MenuDetail* detail = nullptr, const Resident* resident = nullptr);
 void requestBack(const Resident& resident) noexcept;

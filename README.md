@@ -1,8 +1,14 @@
-# helpxdx-together 0.1.7-test
+# helpxdx-together 0.1.8-test
 
-适用于 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。本版调整队员识别常驻保存窗口的方式，保留主更新入口和 QuestLoader 兼容处理。已通过离线测试，尚未验证本版实机联机接取。
+适用于 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。本版默认输出详细的本地日志，保留 0.1.7 的常驻窗口识别、主更新入口和 QuestLoader 兼容处理。已通过离线测试，尚未验证本版实机联机接取。
 
-更新后看 `nativePC\plugins\helpxdx-together.log` 最后一次启动行，确认有 `helpxdx-together 0.1.7-test`。日志会追加，旧版记录会保留。所长可暂时沿用 0.1.6。首次复测时队员在同一集会所的据点空闲至少 5 秒，无任务、不开菜单。等保存图标消失后再试。所长加入有足够空位的新 SOS，先等 15 秒再出发。
+所长和所有跟随的队员都可以安装同一份 ZIP。更新后看 `nativePC\plugins\helpxdx-together.log` 最后一次启动行，确认有 `helpxdx-together 0.1.8-test`。日志会追加，旧版记录会保留。首次复测时队员在同一集会所的据点空闲至少 5 秒，无任务、不开菜单。等保存图标消失后再试。所长加入有足够空位的新 SOS，先等 15 秒再出发。
+
+## 怎样对照几个人的日志
+
+在所长日志找到 `host published SOS` 前面的 `sos=` 和八位编号，在每名队员的本轮日志中搜索同一编号。再核对 `quest=` 任务号和测试时间。各电脑的时钟可能有偏差，各阶段的毫秒耗时在本机计算。若某位队员没有对应编号，保留他从启动到测试结束的日志，便于排查集会所身份和信号接收。
+
+出现 `native SOS join queued` 表示已提交，出现 `result=standby` 表示已确认待命。若失败，请把各自的日志副本按“所长、队员1、队员2”命名后一起提供。不需要发送存档。日志保存在本机，插件不会自动上传日志，也不记录 Steam ID、完整房间号、聊天正文、玩家名、存档路径或内容。
 
 ## 旧版在 uGUICommonSaveLoad 等待 10 秒时
 
@@ -30,7 +36,7 @@
 
 ## 遇到 0x019751B0 启动错误
 
-先让报错一方退出游戏，覆盖同名 DLL 并重启。正常的 0.1.1-test 所长端可以保留，两个版本使用相同的联机消息格式。无需额外安装 QuestLoader 或 SafetyHook。先在标题页查看最新日志，确认有 `ready - local commands and SOS tracking installed` 和 `main update active`，再进集会所。
+先让报错一方退出游戏，覆盖同名 DLL 并重启。无需额外安装 QuestLoader 或 SafetyHook。先在标题页查看最新日志，确认有 `ready - local commands and SOS tracking installed` 和 `main update active`，再进集会所。
 
 如有 `quest category - QuestLoader compatibility active`，表示识别到同目录 QuestLoader 并已启用兼容处理。原版入口不显示此行。如果仍有 `disabled - ...`，请提供从本次启动开始的全部插件日志和 plugins 文件名列表，无需反复接任务。
 
@@ -56,6 +62,12 @@
 | `ready - local commands and SOS tracking installed`、`main update active` | 插件加载成功且收到了帧更新，Steam 仍需单独核对 |
 | `waiting for ...`、`Steam matchmaking exports unavailable` | 还在等待 Steam 库、接口、用户或时间，每 5 秒重试 |
 | `host selected SOS`、`host published SOS` | 所长已选择 SOS，后者说明已请求 Steam 写入场次 |
+| `host stopped`、`host cleared SOS` | 所长停止发布的原因和清除信号的记录 |
+| `follower received SOS` | 队员收到信号，`valid` 为有效性，`idle` 为空闲状态，`heartbeat_age_s` 为信号最近一次更新距今的秒数 |
+| `offer skipped`、`hunter busy` | 跳过已有或重复的信号、正在处理其他跟随，或者当前角色忙碌 |
+| `Steam room query`、`Steam room callback observed`、`room callback failed` | 查询次数、观察到 Steam 回应的耗时或明确的回调失败 |
+| `room members`、`capacity` | 查验时场内人数和上限，空位仍可能变化 |
+| `save observation` | 候选保存窗口是否符合常驻条件、采样次数、稳定时长和文件信息是否可用 |
 | `checking exact SOS room` | 队员已收到所长场次，正在查验 |
 | `stable save UI observed before offer` | 收到信号前已观察到稳定的常驻候选窗口，提交前会再核对 |
 | `no stable save UI before offer` | 未能确认常驻窗口。如果没有保存窗口，跟随可正常继续 |
@@ -68,6 +80,8 @@
 | `SOS inspection finished` | `elapsed_ms` 为检查耗时，`queries` 为查询次数，`back_requests` 为尝试返回次数，`back_pulses` 为写入游戏键盘状态的次数。游戏是否实际关闭窗口需结合后续日志判断 |
 | `SOS stopped - local check timeout` | 本地等待已到 10 秒。查看上一条 SOS check 定位卡点 |
 | `native SOS join queued` | 队员已提交加入请求，仍需等游戏确认 |
+| `native join callback`、`native join waiting` | 原版回调、审批和等待状态。原始 `code` 的具体含义可能未知，需结合最终结果 |
+| `native standby confirmed`、`result=standby` | 已确认进入同一场待命，玩家自行决定出发或取消 |
 | `follow outcome` | 后缀 04 已有任务或忙碌，05 过期，06 满员，07 失败，08 待命，09 无法核验或资格不符 |
 | `disabled - ...` | 检测到版本、接口冲突或运行异常，插件已停用 |
 

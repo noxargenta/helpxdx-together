@@ -1,0 +1,44 @@
+#pragma once
+#include "game.hpp"
+
+#include <cstdarg>
+#include <cstdio>
+
+namespace together::mhw {
+// The same hunt has the same label on each PC, even after a heartbeat.
+// Diagnostics only. Matching, joining and de-duplication use the full fields.
+inline unsigned huntLabel(Hunt hunt) noexcept {
+    unsigned hash = 2166136261u;
+    for (Id field : {hunt.room, hunt.started, Id{hunt.number}}) {
+        for (int i = 0; i < 8; ++i) {
+            hash = (hash ^ static_cast<unsigned char>(field)) * 16777619u;
+            field >>= 8;
+        }
+    }
+    return hash;
+}
+
+inline void logHunt(Hunt hunt, const char* format, ...) noexcept {
+    char line[512]{};
+    const int prefix = std::snprintf(line, sizeof(line), "sos=%08X quest=%u ",
+                                     huntLabel(hunt), hunt.number);
+    if (prefix < 0 || static_cast<std::size_t>(prefix) >= sizeof(line)) return;
+    std::va_list args;
+    va_start(args, format);
+    std::vsnprintf(line + prefix, sizeof(line) - prefix, format, args);
+    va_end(args);
+    log(line);
+}
+
+inline const char* outcomeName(Notice value) noexcept {
+    switch (value) {
+    case Notice::Busy: return "busy";
+    case Notice::Expired: return "expired";
+    case Notice::Full: return "full";
+    case Notice::Failed: return "join_failed";
+    case Notice::Joined: return "standby";
+    case Notice::Unavailable: return "unavailable";
+    default: return "none";
+    }
+}
+} // namespace together::mhw

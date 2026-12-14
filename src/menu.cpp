@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "diagnostics.hpp"
 
 #include <atomic>
 #include <string_view>
@@ -103,6 +104,17 @@ const char* observationReason() noexcept {
     if (!stamp.modified || !stamp.size) return "SOS check - save metadata unavailable";
     if (tickMs() - observed.last > 750) return "SOS check - save observation interrupted";
     return "SOS check - save observation too short or changed";
+}
+
+void logObservation(Hunt hunt, Ms now, bool accepted) noexcept {
+    const auto& candidate = observed.candidate;
+    const auto gap = observed.samples ? static_cast<long long>(now - observed.last) : -1LL;
+    const bool metadata = candidate.stamp.size && candidate.stamp.modified;
+    logHunt(hunt,
+        "save observation candidate=%d accepted=%d samples=%u stable_ms=%llu gap_ms=%lld metadata=%s rno=%X",
+        candidate.window != 0, accepted, observed.samples,
+        static_cast<unsigned long long>(observed.last - observed.since), gap,
+        !candidate.window ? "not_checked" : metadata ? "available" : "unavailable", candidate.rno);
 }
 
 Menu menuState(Address manager, MenuDetail* detail, const Resident* resident) {

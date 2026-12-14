@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "diagnostics.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +36,7 @@ bool onlineQuest = false;
 bool allow = true;
 bool acceptJoin = true;
 bool freshRoom = true;
+bool failedRoom = false;
 bool canSubscribe = true;
 BYTE approvalState = 2;
 int category = 3;
@@ -383,6 +385,7 @@ void follow() {
     announce();
     step(200);
     REQUIRE(joins == 1 && messages.back().find("参加条件") != std::string::npos);
+    REQUIRE(logged("native quest eligibility rejected code=0x000002C8 category=3"));
     allow = true;
     announce();
     acceptJoin = false;
@@ -779,6 +782,110 @@ void reducedInterfaces() {
     approvalReceived();
 }
 
+void diagnosticFlow() {
+    auto count = [](std::string_view token) {
+        unsigned n = 0;
+        for (const auto& line : diagnostics) n += line.find(token) != std::string::npos;
+        return n;
+    };
+    // Replay an identical event as leader and follower, with no borrowed local index.
+    step();
+    observeSelection(net, 0);
+    set(q, 0x54, 1u);
+    set(q, 0x4C, sos.number);
+    set<BYTE>(net, 0x549D5, 1);
+    step();
+    step(2100);
+    approvalReceived();
+    REQUIRE(broadcast && logged("host waiting for standby"));
+    REQUIRE(logged("host published SOS selection_to_publish_ms=2220"));
+    const auto offer = *broadcast;
+    auto again = offer;
+    ++again.pulse;
+    REQUIRE(huntLabel(offer.hunt) == huntLabel(again.hunt));
+    ++again.hunt.started;
+    REQUIRE(huntLabel(offer.hunt) != huntLabel(again.hunt));
+    char tag[64]{};
+    std::snprintf(tag, sizeof(tag), "sos=%08X quest=%u ", huntLabel(sos), sos.number);
+    REQUIRE(logged(std::string(tag) + "host published SOS"));
+    command(Command::Off);
+    step();
+    REQUIRE(logged("host stopped reason=disabled"));
+    command(Command::On);
+    step();
+    resetHunter();
+    partyView = member;
+    step();
+    fixture(2);
+    broadcast = offer;
+    step();
+    freshRoom = false;
+    step(100);
+    freshRoom = true;
+    step(150);
+    dispatched(1);
+    approvalReceived();
+    REQUIRE(logged(std::string(tag) + "follower received SOS valid=1 idle=1"));
+    REQUIRE(logged("Steam room callback observed attempt=1 wait_ms=250"));
+    REQUIRE(logged("room members=2 capacity=4"));
+    REQUIRE(logged("native join callback accepted=1 code=0"));
+    REQUIRE(logged("native standby confirmed"));
+    REQUIRE(logged(std::string(tag) + "follow outcome (0x00000008) result=standby total_ms=370"));
+    for (const auto& line : diagnostics) {
+        for (auto id : {member.me, member.owner, member.hall, sos.room, sos.started}) {
+            REQUIRE(line.find(std::to_string(id)) == std::string::npos);
+            char raw[32]{};
+            std::snprintf(raw, sizeof(raw), "%016llX", static_cast<unsigned long long>(id));
+            REQUIRE(line.find(raw) == std::string::npos);
+        }
+        REQUIRE(line.find(blob) == std::string::npos && line.find("SAVEDATA1000") == std::string::npos);
+        REQUIRE(line.size() < 511);
+        std::puts(line.c_str());
+    }
+    diagnostics.clear();
+    resetHunter();
+    announce(2);
+    step(100);
+    dispatched(2);
+    cb(who, false, 255);
+    step(100);
+    REQUIRE(count("native join callback accepted=0 code=255") == 1);
+    REQUIRE(logged("native SOS join rejected reason=callback"));
+    REQUIRE(logged("result=join_failed"));
+    diagnostics.clear();
+    resetHunter();
+    announce(4);
+    step(100);
+    REQUIRE(logged("room members=4 capacity=4") && logged("result=full"));
+    set(q, 0x54, 1u);
+    announce(2);
+    REQUIRE(logged("hunter busy area=306 quest_state=1") && logged("result=busy total_ms=0"));
+    resetHunter();
+    freshRoom = false;
+    failedRoom = true;
+    announce(2);
+    for (int i = 0; i < 40; ++i) step(100);
+    REQUIRE(logged("room callback failed") && logged("result=unavailable"));
+    REQUIRE(count("Steam room query attempt=") == 4);
+    freshRoom = true;
+    failedRoom = false;
+    diagnostics.clear();
+    menu("uGUICommonSaveLoad");
+    announce(2);
+    for (int i = 0; i < 200; ++i) step(50);
+    REQUIRE(count("SOS waiting elapsed_ms=") == 4);
+    REQUIRE(count("follower received SOS") == 1 && diagnostics.size() < 25);
+    REQUIRE(logged("result=expired total_ms=10000") && joins == 2);
+    diagnostics.clear();
+    resetHunter();
+    announce(2);
+    step(100);
+    dispatched(3);
+    for (int i = 0; i < 300; ++i) step(50);
+    REQUIRE(count("native join waiting") == 8);
+    REQUIRE(logged("native SOS status timed out") && logged("result=join_failed"));
+}
+
 void moreCategories() {
     for (auto example : {std::pair{2, 30017u}, {4, 40101u}, {9, 49101u}, {12, 10150u}}) {
         resetHunter();
@@ -798,7 +905,7 @@ void moreCategories() {
 } // namespace
 
 namespace together {
-bool Steam::connect() noexcept { return true; }
+bool Steam::connect() noexcept { state_ = State::Ready; return true; }
 Seconds Steam::now() const noexcept { return secondsNow(); }
 Party Steam::party(Id hall) const noexcept { REQUIRE(hall == partyView.hall); return partyView; }
 std::optional<Offer> Steam::read(const Party& party) const noexcept {
@@ -811,6 +918,7 @@ bool Steam::write(const Party& party, const Wire& wire) const noexcept {
     return true;
 }
 bool Steam::fresh(Id room) const noexcept { return freshRoom && room == roomRead; }
+bool Steam::roomFailed(Id room) const noexcept { return failedRoom && room == roomRead; }
 bool Steam::request(Id room) const noexcept { roomRead = room; ++requests; return true; }
 std::string_view Steam::field(Id room, const char* key) const noexcept {
     REQUIRE(room == roomRead);
@@ -924,6 +1032,10 @@ Address simulatedFunction(Address rva) noexcept {
 int main(int argc, char** argv) {
     versionGuards();
     initialize();
+    if (argc == 2 && std::strcmp(argv[1], "diagnostics") == 0) {
+        diagnosticFlow();
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "save-transitions") == 0) {
         saveTransitions();
         return 0;

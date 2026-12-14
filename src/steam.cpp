@@ -22,7 +22,7 @@ public:
         if (!p) return;
         const auto& update = *static_cast<const LobbyUpdate*>(p);
         if (update.room == update.member && update.room == wanted.load())
-            result.store(update.success ? update.room : 0);
+            result.store(update.success ? update.room : ~update.room);
     }
     virtual void Run(void* p, bool ioFailure, std::uint64_t) {
         if (!ioFailure) Run(p);
@@ -147,6 +147,11 @@ bool Steam::request(Id room) const noexcept {
 
 bool Steam::fresh(Id room) const noexcept {
     return room && observer.wanted.load() == room && observer.result.load() == room;
+}
+
+bool Steam::roomFailed(Id room) const noexcept {
+    // Steam lobby IDs have a fixed high byte. The complement cannot be a valid lobby.
+    return room && observer.wanted.load() == room && observer.result.load() == ~room;
 }
 
 std::string_view Steam::field(Id room, const char* key) const noexcept {

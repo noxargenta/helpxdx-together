@@ -148,6 +148,7 @@ int main() {
     CHECK(!steam.party(host.hall).valid());
 
     CHECK(steam.request(sos.room) && requested == sos.room);
+    CHECK(!steam.roomFailed(sos.room));
     CHECK(!steam.fresh(sos.room));
     Update update{sos.room + 1, sos.room + 1, 1};
     listener->Run(&update);
@@ -168,6 +169,8 @@ int main() {
     update.success = 0;
     listener->Run(&update);
     CHECK(!steam.fresh(sos.room));
+    CHECK(steam.roomFailed(sos.room) && !steam.roomFailed(sos.room + 1));
+    CHECK(steam.request(sos.room) && !steam.roomFailed(sos.room));
     available = false;
     CHECK(!steam.request(sos.room));
     update.success = 1;

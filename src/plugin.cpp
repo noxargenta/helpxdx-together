@@ -170,7 +170,8 @@ DWORD WINAPI initialize(void*) {
     HMODULE pinned{};
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                             reinterpret_cast<LPCWSTR>(self), &pinned)) return 0;
-    log("helpxdx-together 0.1.7-test - checking 15.23.00");
+    log("helpxdx-together 0.1.8-test - checking 15.23.00");
+    const auto initTime = tickMs();
     // Do not patch while a loader is still updating the interfaces. All retries
     // happen before any hook is enabled, on the initialization thread only.
     StartupSamples samples;
@@ -211,6 +212,14 @@ DWORD WINAPI initialize(void*) {
             log("disabled - activating hooks failed");
             return 0;
         }
+        char summary[256]{};
+        std::snprintf(summary, sizeof(summary),
+            "startup - elapsed_ms=%llu frame=%s category=%s keyboard=%d names=%d investigations=%d special=%d expeditions=%d enabled=1",
+            static_cast<unsigned long long>(tickMs() - initTime),
+            config.main == MainPath::Shared ? "shared" : "original",
+            config.category == CategoryStatus::QuestLoader ? "QuestLoader" : "original",
+            features.keyboard, features.names, features.investigations, features.special, features.expeditions);
+        log(summary);
         ready.store(true);
         log("ready - local commands and SOS tracking installed");
     } catch (...) {
@@ -245,8 +254,8 @@ void log(const char* event, std::uint32_t code) noexcept {
     if (!_wfopen_s(&file, path, L"ab") && file) {
         SYSTEMTIME t{};
         GetLocalTime(&t);
-        std::fprintf(file, "%04u-%02u-%02u %02u:%02u:%02u %s", t.wYear, t.wMonth, t.wDay,
-                     t.wHour, t.wMinute, t.wSecond, event);
+        std::fprintf(file, "%04u-%02u-%02u %02u:%02u:%02u.%03u %s", t.wYear, t.wMonth, t.wDay,
+                     t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, event);
         if (code) std::fprintf(file, " (0x%08X)", code);
         std::fputs("\r\n", file);
         std::fclose(file);

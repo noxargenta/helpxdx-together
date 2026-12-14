@@ -15,6 +15,7 @@ struct Steam {
     bool write(const Party& p, const Wire& message) const noexcept;
     bool request(Id room) const noexcept;
     bool fresh(Id room) const noexcept;
+    bool roomFailed(Id room) const noexcept;
     std::string_view field(Id room, const char* key) const noexcept;
 private:
     State state_{State::MissingLibrary};

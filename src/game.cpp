@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "diagnostics.hpp"
 
 #include <array>
 #include <atomic>
@@ -11,6 +12,9 @@ using Byte = std::uint8_t;
 Steam steam;
 Follower follower;
 Leader leader;
+Ms selectedAt{};
+Ms hostLastReport{};
+std::optional<Offer> lastOffer;
 
 struct Event {
     Command cmd{};
@@ -47,6 +51,8 @@ struct Inbox {
 } inbox;
 
 struct Lookup {
+    Hunt hunt{};
+    Ms lastProgress{};
     Ms requested{};
     Ms received{};
     Ms lastCheck{};
@@ -58,6 +64,8 @@ struct Lookup {
     bool allowed{};
     bool refreshing{};
     bool querySent{};
+    bool callbackSeen{};
+    unsigned occupancy{};
     Resident resident{};
     bool saveChanged{};
     char lastReason[176]{};
@@ -75,7 +83,8 @@ void traceCheck(const char* reason, const MenuDetail* detail = nullptr) {
     }
     if (std::strcmp(lookup.lastReason, text) == 0) return;
     std::memcpy(lookup.lastReason, text, sizeof(text));
-    log(text);
+    logHunt(lookup.hunt, "%s elapsed_ms=%llu", text,
+            static_cast<unsigned long long>(tickMs() - lookup.began));
 }
 
 void message(Notice n, Hunt hunt = {}) {
@@ -119,24 +128,45 @@ Party partyNow(Address net) {
 }
 
 void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancelled) {
+    const auto hunt = leader.target();
     const auto change = leader.update(party, now, tick, follower.enabled(), joined, cancelled);
-    if (!change.send) return;
+    if (!hunt.valid()) return;
+    const auto elapsed = static_cast<unsigned long long>(tick - selectedAt);
+    if (!leader.target().valid()) {
+        const char* reason = !follower.enabled() ? "disabled" : !party.isHost() ? "hall_changed" :
+            cancelled ? "cancelled_or_replaced" : !now ? "no_server_time" :
+            joined ? "broadcast_expired" : change.send ? "left_standby" : "confirmation_timeout";
+        logHunt(hunt, "host stopped reason=%s elapsed_ms=%llu", reason, elapsed);
+    }
+    if (!change.send) {
+        if (leader.target().valid() && !joined && tick - hostLastReport >= 2000) {
+            hostLastReport = tick;
+            logHunt(hunt, "host waiting for standby elapsed_ms=%llu", elapsed);
+        }
+        return;
+    }
     if (!steam.write(party, change.value)) {
-        log("member data unavailable");
+        logHunt(hunt, "member data unavailable elapsed_ms=%llu", elapsed);
     } else if (!change.value[0]) {
-        log("host cleared SOS");
-    } else if (auto offer = decode(change.value.data()); offer && offer->issued == offer->pulse) {
-        log("host published SOS");
+        logHunt(hunt, "host cleared SOS");
+    } else if (auto offer = decode(change.value.data())) {
+        if (offer->issued == offer->pulse)
+            logHunt(hunt, "host published SOS selection_to_publish_ms=%llu", elapsed);
+        else if ((offer->pulse - offer->issued) % 5 == 0)
+            logHunt(hunt, "host heartbeat age_s=%u", offer->pulse - offer->issued);
     }
 }
 
 void request(Hunt hunt, Ms now) {
     lookup.requested = now;
     lookup.received = 0;
+    lookup.callbackSeen = false;
     ++lookup.tries;
     ++lookup.totalQueries;
     lookup.querySent = steam.request(hunt.room);
-    if (!lookup.querySent) log("Steam room query deferred");
+    logHunt(hunt, "Steam room query attempt=%u total=%u refresh=%d sent=%d elapsed_ms=%llu",
+            lookup.tries, lookup.totalQueries, lookup.refreshing, lookup.querySent,
+            static_cast<unsigned long long>(now - lookup.began));
 }
 
 std::optional<QuestRecord> readTarget(Id room, bool diagnose = false) {
@@ -155,7 +185,14 @@ Check inspect(Address q, Hunt target, Ms tick) {
     if (tick - lookup.lastCheck < 65) return Check::Pending;
     lookup.lastCheck = tick;
     const bool fresh = steam.fresh(target.room);
-    if (!fresh) traceCheck(lookup.querySent ? "waiting for room callback" : "room query rejected");
+    if (!fresh) {
+        traceCheck(!lookup.querySent ? "room query rejected" :
+                   steam.roomFailed(target.room) ? "room callback failed" : "waiting for room callback");
+    } else if (!lookup.callbackSeen) {
+        lookup.callbackSeen = true;
+        logHunt(target, "Steam room callback observed attempt=%u wait_ms=%llu", lookup.tries,
+                static_cast<unsigned long long>(tick - lookup.requested));
+    }
     const auto record = fresh ? readTarget(target.room, true) : std::nullopt;
     const auto state = record ? record->verify(target) : Check::Unavailable;
     if (state == Check::Unavailable) {
@@ -167,6 +204,12 @@ Check inspect(Address q, Hunt target, Ms tick) {
         if (tick - lookup.requested >= 900 && lookup.tries < 3) request(target, tick);
         return tick - lookup.requested < 1500 ? Check::Pending : Check::Unavailable;
     }
+    const auto occupancy = (record->capacity() << 8) | record->members();
+    if (occupancy != lookup.occupancy || !lookup.received) {
+        lookup.occupancy = occupancy;
+        logHunt(target, "room members=%u capacity=%u refresh=%d", record->members(),
+                record->capacity(), lookup.refreshing);
+    }
     if (state == Check::Full) {
         traceCheck("room full");
         return Check::Full;
@@ -176,7 +219,7 @@ Check inspect(Address q, Hunt target, Ms tick) {
         traceCheck(lookup.refreshing ? "room refreshed" : "room matched");
     }
     if (!lookup.allowed || !lookup.record || lookup.record->data != record->data) {
-        if (!eligible(q, *record)) {
+        if (!eligible(q, target, *record)) {
             traceCheck("local eligibility check failed");
             return Check::Unavailable;
         }
@@ -350,6 +393,10 @@ void update() {
     if (!inGame) {
         observeMenus({}, 0, tick);
         if (previousInGame) {
+            log("hunter inactive - clearing local follow state");
+            if (auto hunt = follower.target(); hunt.valid()) logHunt(hunt, "tracking stopped - hunter inactive");
+            if (auto hunt = leader.target(); hunt.valid()) logHunt(hunt, "host stopped reason=hunter_inactive");
+            lastOffer.reset();
             cancelBack();
             leader = {};
             follower.update({});
@@ -364,6 +411,7 @@ void update() {
     previousInGame = true;
     const auto party = steamReady ? partyNow(net) : Party{};
     if (party != previousParty) {
+        lastOffer.reset();
         if (party.valid()) log(party.isHost() ? "hall role - leader" : "hall role - follower");
         else log("hall no longer confirmed");
         previousParty = party;
@@ -372,7 +420,11 @@ void update() {
     Event event;
     while (inbox.pop(event)) {
         if (event.cmd != Command::Other) {
+            if (event.cmd == Command::Off && follower.target().valid())
+                logHunt(follower.target(), "tracking stopped - command off submitted=%d",
+                        follower.stage() == Stage::Submitted);
             const auto notice = follower.command(event.cmd);
+            if (!follower.enabled()) lastOffer.reset();
             if (!startup.done && !follower.enabled()) {
                 startup.done = true;
                 log("startup notice superseded by off command");
@@ -383,8 +435,13 @@ void update() {
         } else if (follower.enabled() && party.isHost() && event.hall == party.hall) {
             if (leader.target().valid() && leader.target() != event.hunt)
                 publish(party, now, tick, false, true);
+            const bool repeat = leader.target() == event.hunt;
             leader.selected(party, event.hunt, tick);
-            log("host selected SOS");
+            if (!repeat) selectedAt = hostLastReport = tick;
+            logHunt(event.hunt, "host selected SOS repeat=%d", repeat);
+        } else if (event.hunt.valid()) {
+            logHunt(event.hunt, "host selection skipped enabled=%d leader=%d same_hall=%d",
+                    follower.enabled(), party.isHost(), event.hall == party.hall);
         }
     }
     startup.update(hunter, manager, tick);
@@ -399,6 +456,15 @@ void update() {
     Frame frame{party, now, tick};
     if (follower.enabled() && party.valid() && !party.isHost()) frame.remote = steam.read(party);
     frame.idle = follower.enabled() && party.valid() && !party.isHost() && idle(net, q);
+    const bool newOffer = frame.remote && (!lastOffer || !frame.remote->sameEvent(*lastOffer));
+    if (newOffer) {
+        const auto& o = *frame.remote;
+        logHunt(o.hunt, "follower received SOS valid=%d idle=%d age_s=%lld heartbeat_age_s=%lld",
+                o.valid(party, now), frame.idle, static_cast<long long>(now) - o.issued,
+                static_cast<long long>(now) - o.pulse);
+    }
+    if (lastOffer && !frame.remote) logHunt(lastOffer->hunt, "leader offer no longer visible");
+    lastOffer = frame.remote;
     if (!frame.idle) observeMenus({}, 0, tick);
     if (follower.stage() == Stage::Inspecting && frame.idle && frame.remote &&
         frame.remote->hunt == target && frame.remote->valid(party, now)) {
@@ -412,46 +478,70 @@ void update() {
             if (record && record->verify(target) == Check::Full) frame.check = Check::Full;
         }
     }
-    const bool inspecting = follower.stage() == Stage::Inspecting;
+    const auto priorStage = follower.stage();
+    const bool inspecting = priorStage == Stage::Inspecting;
     const auto step = follower.update(frame);
+    if (priorStage != Stage::Idle && follower.stage() == Stage::Idle && step.notice == Notice::None)
+        logHunt(target, "tracking stopped - hall or role changed submitted=%d", priorStage == Stage::Submitted);
+    if (newOffer && step.action == Action::None && step.notice == Notice::None &&
+        frame.remote->valid(party, now) && target != frame.remote->hunt)
+        logHunt(frame.remote->hunt, "offer skipped reason=%s", priorStage == Stage::Idle ?
+                "existing_or_already_seen" : "another_follow_in_progress");
+    if (inspecting && follower.stage() == Stage::Inspecting && tick - lookup.lastProgress >= 2000) {
+        lookup.lastProgress = tick;
+        logHunt(target, "SOS waiting elapsed_ms=%llu queries=%u back_requests=%u back_pulses=%u last=%s",
+                static_cast<unsigned long long>(tick - lookup.began), lookup.totalQueries, lookup.backRequests,
+                backPulseCount() - lookup.initialBackCount, lookup.lastReason[0] ? lookup.lastReason : "pending");
+    }
     // A consumed broadcast can remain visible while the player is already idle.
     // Do not use the first frame of a new offer to establish the baseline.
     if (frame.idle && !inspecting && follower.stage() == Stage::Idle)
         observeMenus(party, hunter, tick);
     if (follower.stage() != Stage::Inspecting) cancelBack();
     if (inspecting && follower.stage() != Stage::Inspecting) {
-        char summary[160]{};
-        std::snprintf(summary, sizeof(summary),
+        logHunt(target,
             "SOS inspection finished - elapsed_ms=%llu queries=%u back_requests=%u back_pulses=%u",
             static_cast<unsigned long long>(tick - lookup.began), lookup.totalQueries,
             lookup.backRequests, backPulseCount() - lookup.initialBackCount);
-        log(summary);
     }
     if (step.notice != Notice::None) {
         if (step.notice == Notice::Expired) {
-            if (!frame.remote) log("SOS stopped - leader message missing");
-            else if (frame.remote->hunt != target) log("SOS stopped - leader target changed");
-            else if (!frame.remote->valid(party, now)) log("SOS stopped - stale heartbeat or offer");
-            else if (tick - lookup.began >= 10000) log("SOS stopped - local check timeout");
-            else log("SOS stopped - leader offer replaced");
+            if (!frame.remote) logHunt(target, "SOS stopped - leader message missing");
+            else if (frame.remote->hunt != target) logHunt(target, "SOS stopped - leader target changed");
+            else if (!frame.remote->valid(party, now))
+                logHunt(target, "SOS stopped - stale heartbeat or offer age_s=%lld heartbeat_age_s=%lld",
+                        static_cast<long long>(now) - frame.remote->issued,
+                        static_cast<long long>(now) - frame.remote->pulse);
+            else if (tick - lookup.began >= 10000) logHunt(target, "SOS stopped - local check timeout");
+            else logHunt(target, "SOS stopped - leader offer replaced");
+        }
+        if (step.notice == Notice::Busy) {
+            const auto stage = singleton(area);
+            logHunt(step.hunt, "hunter busy area=%u quest_state=%d quest_selected=%d row_selected=%d special_selected=%d pending=%d",
+                    stage ? at<unsigned>(stage, 0xD328) : 0u, at<int>(q, 0x54), at<int>(q, 0x4C) != -1,
+                    at<int>(q, 0x12FF0) != -1, at<int>(q, 0xAE8C) != -1, requestPending());
         }
         message(step.notice, step.hunt);
-        log("follow outcome", static_cast<unsigned>(step.notice));
+        logHunt(step.hunt, "follow outcome (0x%08X) result=%s total_ms=%llu",
+                static_cast<unsigned>(step.notice), outcomeName(step.notice),
+                static_cast<unsigned long long>(priorStage == Stage::Idle ? 0 : tick - lookup.began));
     }
     switch (step.action) {
     case Action::Inspect:
         lookup = {};
+        lookup.hunt = step.hunt;
         lookup.resident = residentBeforeOffer();
         if (lookup.resident.party != party || lookup.resident.hunter != hunter)
             lookup.resident = {};
-        lookup.began = tick;
+        lookup.began = lookup.lastProgress = tick;
         lookup.initialBackCount = backPulseCount();
+        logHunt(step.hunt, "checking exact SOS room");
         request(step.hunt, tick);
-        log("checking exact SOS room");
-        if (lookup.resident.window) log("SOS check - stable save UI observed before offer");
+        logObservation(step.hunt, tick, lookup.resident.window != 0);
+        if (lookup.resident.window) logHunt(step.hunt, "SOS check - stable save UI observed before offer");
         else {
-            log("SOS check - no stable save UI before offer");
-            log(observationReason());
+            logHunt(step.hunt, "SOS check - no stable save UI before offer");
+            logHunt(step.hunt, "%s", observationReason());
         }
         break;
     case Action::CloseMenu:

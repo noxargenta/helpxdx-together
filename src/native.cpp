@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "diagnostics.hpp"
 
 #include <array>
 #include <atomic>
@@ -25,39 +26,55 @@ struct Selection {
 Selection row;
 
 struct Pending {
+    // One signed value keeps the result and raw callback code consistent.
+    // Zero means no callback, the sign is acceptance, magnitude is code + 1.
     std::atomic<int> outcome{};
+    int loggedOutcome{};
+    int lastApproval{-2};
+    int lastPhase{};
+    Ms lastReport{};
     Address net{};
     Address q{};
     Hunt hunt{};
     Ms time{};
 } pending;
 
-void joined(void* context, bool accepted, Byte) {
-    if (context == &pending) pending.outcome.store(accepted ? 1 : -1);
+void joined(void* context, bool accepted, Byte code) {
+    if (context == &pending) pending.outcome.store(accepted ? code + 1 : -(code + 1));
+}
+
+void reportCallback(Ms now) {
+    const int outcome = pending.outcome.load();
+    if (!outcome || outcome == pending.loggedOutcome) return;
+    pending.loggedOutcome = outcome;
+    logHunt(pending.hunt, "native join callback accepted=%d code=%d elapsed_ms=%llu",
+            outcome > 0, (outcome > 0 ? outcome : -outcome) - 1,
+            static_cast<unsigned long long>(now - pending.time));
 }
 
 void release(Address net) {
     if (pending.net && net == pending.net)
         fn<Subscribe>(removeCallback)(net, &pending, &joined);
+    reportCallback(tickMs());
     pending.net = 0;
     pending.q = 0;
     pending.hunt = {};
     pending.outcome.store(0);
 }
 
-bool checkSelection(Address q, const QuestRecord& record) {
+bool checkSelection(Address q, Hunt hunt, const QuestRecord& record) {
     const auto screen = row.screen();
     const auto data = row.data();
     const auto number = record.number();
     const auto type = fn<int (*)(std::uint32_t, int)>(questCategory)(number, 0);
     if (type < 0 || type > 12) {
-        log("eligibility - unknown category", static_cast<unsigned>(type));
+        logHunt(hunt, "eligibility - unknown category=%d", type);
         return false;
     }
     if ((type == 2 && !features.investigations) ||
         ((type == 4 || type == 9) && !features.special) ||
         (type == 9 && !features.expeditions)) {
-        log("eligibility - optional quest interface unavailable", static_cast<unsigned>(type));
+        logHunt(hunt, "eligibility - optional quest interface unavailable category=%d", type);
         return false;
     }
     row.category = type;
@@ -67,7 +84,7 @@ bool checkSelection(Address q, const QuestRecord& record) {
     fn<void (*)(Address, const QuestRecord*)>(unpackRecord)(data, &record);
     if (at<std::uint32_t>(data, 0x110) != number || at<Id>(data, 0x120) != record.start() ||
         at<Byte>(data, 0x17C) != record.capacity()) {
-        log("eligibility - native record mismatch");
+        logHunt(hunt, "eligibility - native record mismatch");
         return false;
     }
     set(screen, 0x2914, 1);
@@ -87,21 +104,21 @@ bool checkSelection(Address q, const QuestRecord& record) {
         // The game stores an investigation as 30000 + its two-digit index.
         if (number < 30000 || number >= 30100 ||
             !fn<Address (*)(Address, unsigned)>(getDefinition)(q, 30000)) {
-            log("eligibility - investigation definition unavailable");
+            logHunt(hunt, "eligibility - investigation definition unavailable");
             return false;
         }
         investigation = reinterpret_cast<Address>(row.investigation.data());
         fn<Address (*)(Address)>(investigationInit)(investigation);
         if (!fn<bool (*)(Address, int, Address)>(investigationFill)(screen, 0, investigation) ||
             at<std::uint32_t>(investigation, 8) != number) {
-            log("eligibility - investigation record mismatch");
+            logHunt(hunt, "eligibility - investigation record mismatch");
             return false;
         }
     } else {
         if (type != 4 && type != 9) {
             row.def = fn<Address (*)(Address, unsigned)>(getDefinition)(q, number);
             if (!row.def || at<std::uint32_t>(row.def, 0x30) != number) {
-                log("eligibility - local quest definition unavailable", number);
+                logHunt(hunt, "eligibility - local quest definition unavailable");
                 return false;
             }
         }
@@ -110,7 +127,8 @@ bool checkSelection(Address q, const QuestRecord& record) {
     }
     int err = fn<CheckQuest>(canJoin)(screen, number, 0, row.def, investigation, rank, 0);
     if (err) {
-        log("native quest eligibility rejected", static_cast<unsigned>(err));
+        logHunt(hunt, "native quest eligibility rejected code=0x%08X category=%d rank=%u",
+                static_cast<unsigned>(err), type, static_cast<unsigned>(rank));
         return false;
     }
     return true;
@@ -183,28 +201,38 @@ bool standby(Address net, Address q, Hunt hunt) noexcept {
         fn<Byte (*)(Address)>(approval)(q) == 2 && at<int>(net, 0x583798) == 1;
 }
 
-bool eligible(Address q, const QuestRecord& record) {
+bool eligible(Address q, Hunt hunt, const QuestRecord& record) {
     row.reading = true;
-    const auto result = checkSelection(q, record);
+    const auto result = checkSelection(q, hunt, record);
     row.reading = false;
     return result;
 }
 
 bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident) {
-    if (!idle(net, q) || record.verify(hunt) != Check::Ready || !eligible(q, record) ||
-        !idle(net, q) || menuState(singleton(gui), nullptr, &resident) != Menu::None) return false;
-    pending.outcome.store(0);
-    if (!fn<Subscribe>(onJoined)(net, &pending, &joined)) {
-        log("native join listeners busy");
+    const char* reason = nullptr;
+    if (!idle(net, q)) reason = "hunter busy";
+    else if (record.verify(hunt) != Check::Ready) reason = "room changed or full";
+    else if (!eligible(q, hunt, record)) reason = "eligibility rejected";
+    else if (!idle(net, q)) reason = "hunter changed during eligibility check";
+    else if (menuState(singleton(gui), nullptr, &resident) != Menu::None) reason = "window changed";
+    if (reason) {
+        logHunt(hunt, "native submit stopped - %s", reason);
         return false;
     }
+    pending.outcome.store(0);
+    if (!fn<Subscribe>(onJoined)(net, &pending, &joined)) {
+        logHunt(hunt, "native join listeners busy");
+        return false;
+    }
+    pending.loggedOutcome = 0;
+    pending.lastApproval = -2;
     pending.net = net;
     pending.q = q;
     pending.hunt = hunt;
     pending.time = tickMs();
     if (!selectQuest(q, hunt.number)) {
+        logHunt(hunt, "native selection did not enter standby category=%d", row.category);
         release(net);
-        log("native selection did not enter standby");
         return false;
     }
 
@@ -217,12 +245,13 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
         fn<Toggle>(markRescue)(net, false);
         set<Byte>(net, 0x5837A2, 0);
         fn<void (*)(Address)>(abortRequest)(q);
-        log("native join not queued");
+        logHunt(hunt, "native join not queued category=%d rollback=1", row.category);
         return false;
     }
     set<Byte>(net, 0x5837C9, 1);
     fn<void (*)(Address)>(afterRequest)(q);
-    log("native SOS join queued");
+    logHunt(hunt, "native SOS join queued category=%d elapsed_ms=%llu", row.category,
+            static_cast<unsigned long long>(tickMs() - pending.time));
     return true;
 }
 
@@ -230,27 +259,39 @@ bool requestPending() noexcept { return pending.net != 0; }
 
 bool requestFailed(Address net, Address q, Ms now) {
     if (!pending.net) return false;
-    if (pending.net != net || pending.q != q || !inSession(net, 1) ||
-        at<unsigned>(q, 0x54) != 1 || currentNumber(q) != pending.hunt.number) {
+    const auto elapsed = static_cast<unsigned long long>(now - pending.time);
+    reportCallback(now);
+    const char* reason = nullptr;
+    if (pending.net != net || pending.q != q) reason = "manager changed";
+    else if (!inSession(net, 1)) reason = "hall lost";
+    else if (at<unsigned>(q, 0x54) != 1) reason = "quest selection cleared";
+    else if (currentNumber(q) != pending.hunt.number) reason = "different quest";
+    if (reason) {
+        logHunt(pending.hunt, "native join stopped - %s elapsed_ms=%llu", reason, elapsed);
         release(net);
         return true;
     }
     if (standby(net, q, pending.hunt)) {
+        logHunt(pending.hunt, "native standby confirmed room_match=1 approval=2 phase=1 elapsed_ms=%llu", elapsed);
         release(net);
         return false;
     }
     const bool inQuestRoom = inSession(net, 0);
     const bool sameRoom = inQuestRoom && at<Id>(net, 0x53748) == pending.hunt.room;
     if (inQuestRoom && !sameRoom) {
+        logHunt(pending.hunt, "native join stopped - different room elapsed_ms=%llu", elapsed);
         release(net);
         return true;
     }
-    const bool denied = sameRoom && (fn<Byte (*)(Address)>(approval)(q) == 0 ||
-        (at<int>(net, 0x583798) == 0 && !fn<bool (*)(Address)>(localOwnsQuest)(net)));
+    const int status = sameRoom ? fn<Byte (*)(Address)>(approval)(q) : -1;
+    const int phase = status > 0 ? at<int>(net, 0x583798) : -1;
+    const bool denied = sameRoom && (status == 0 ||
+        (phase == 0 && !fn<bool (*)(Address)>(localOwnsQuest)(net)));
     if (denied || (pending.outcome.load() < 0 && !inQuestRoom)) {
+        logHunt(pending.hunt, "native SOS join rejected reason=%s approval=%d phase=%d elapsed_ms=%llu",
+                denied ? "approval" : "callback", status, phase, elapsed);
         release(net);
         fn<void (*)(Address)>(abortRequest)(q);
-        log("native SOS join rejected");
         return true;
     }
     if (now - pending.time >= 15000) {
@@ -258,10 +299,18 @@ bool requestFailed(Address net, Address q, Ms now) {
         // A live approval or another quest is left entirely under game control.
         const bool abandoned = !inQuestRoom && at<int>(net, 0x53388) == -1 &&
             at<Id>(net, 0x53758) == pending.hunt.room && at<Byte>(net, 0x549D5) && inTown();
+        logHunt(pending.hunt, "native SOS status timed out room_match=%d approval=%d phase=%d rollback=%d elapsed_ms=%llu",
+                sameRoom, status, phase, abandoned, elapsed);
         release(net);
         if (abandoned) fn<void (*)(Address)>(abortRequest)(q);
-        log("native SOS status timed out");
         return true;
+    }
+    if (status != pending.lastApproval || phase != pending.lastPhase || now - pending.lastReport >= 2000) {
+        pending.lastApproval = status;
+        pending.lastPhase = phase;
+        pending.lastReport = now;
+        logHunt(pending.hunt, "native join waiting room_match=%d approval=%d phase=%d elapsed_ms=%llu",
+                sameRoom, status, phase, elapsed);
     }
     return false;
 }
