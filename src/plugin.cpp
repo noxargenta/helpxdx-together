@@ -215,7 +215,6 @@ DWORD WINAPI initialize(void*) {
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                             reinterpret_cast<LPCWSTR>(self), &pinned)) return 0;
     log("helpxdx-together " TOGETHER_VERSION " - checking 15.23.00");
-    const auto initTime = tickMs();
     // Do not patch while a loader is still updating the interfaces. All retries
     // happen before any hook is enabled, on the initialization thread only.
     StartupSamples samples;
@@ -257,17 +256,8 @@ DWORD WINAPI initialize(void*) {
             log("disabled - activating hooks failed");
             return 0;
         }
-        char summary[256]{};
-        std::snprintf(summary, sizeof(summary),
-            "startup - elapsed_ms=%llu frame=%s category=%s keyboard=%d names=%d investigations=%d special=%d expeditions=%d "
-            "depart_observer=%d cancel_observer=%d enabled=1",
-            static_cast<unsigned long long>(tickMs() - initTime),
-            config.main == MainPath::Shared ? "shared" : "original",
-            config.category == CategoryStatus::QuestLoader ? "QuestLoader" : "original",
-            features.keyboard, features.names, features.investigations, features.special, features.expeditions,
-            observers.depart, observers.cancel);
-        log(summary);
         recoveryObservers = observers.depart && observers.cancel;
+        if (!recoveryObservers) log("optional - manual reset unavailable");
         ready.store(true);
         log("ready - local commands and SOS tracking installed");
     } catch (...) {

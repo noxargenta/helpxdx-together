@@ -1113,7 +1113,7 @@ void statusTime() {
     step(160);
     REQUIRE(logged("id=1 version=" TOGETHER_VERSION " delay_ms=160 reason=clear"));
     REQUIRE(messages.size() == 1 && messages.back().find(TOGETHER_VERSION) != std::string::npos);
-    REQUIRE(messages.back().find("诊断 #1") != std::string::npos);
+    REQUIRE(messages.back().ends_with("。"));
     partyView = member;
     step();
     command(Command::Off);
@@ -1123,7 +1123,7 @@ void statusTime() {
     REQUIRE(logged("manual status enabled=0 role=follower"));
     REQUIRE(logged("menu=clear id=2 version=" TOGETHER_VERSION " delay_ms=60"));
     REQUIRE(logged("menu=clear id=3 version=" TOGETHER_VERSION " delay_ms=60"));
-    REQUIRE(messages.size() == 4 && messages.back().find("诊断 #3") != std::string::npos);
+    REQUIRE(messages.size() == 4 && messages.back().ends_with("。"));
     unsigned receipts{}, snapshots{};
     for (const auto& line : diagnostics) {
         if (line.find("received_local=") != std::string::npos) ++receipts;
@@ -1916,6 +1916,23 @@ int main(int argc, char** argv) {
     recoveryObservers = true;
     versionGuards();
     initialize();
+    if (argc == 2 && std::strcmp(argv[1], "release-log") == 0) {
+        partyView = member;
+        idlePair();
+        for (int i = 0; i < 60; ++i) step(100);
+        REQUIRE(messages.size() == 1 && messages.front().find(TOGETHER_VERSION) != std::string::npos);
+        command(Command::Status);
+        step();
+        REQUIRE(messages.back().ends_with("空闲。") && logged("received_local=") && logged("manual status"));
+        announce();
+        step(100);
+        approvalReceived();
+        REQUIRE(joins == 1 && logged("result=standby") && logged("follower received SOS"));
+        REQUIRE(!logged("snapshot") && !logged("quest UI") && !logged("local state") &&
+                !logged("native finish") && !logged("SOS check") && !logged("save observation"));
+        for (const auto& line : diagnostics) std::puts(line.c_str());
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "quest-windows") == 0) { questUiChecks(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "local-standby") == 0) { finishChecks(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "standby-guards") == 0) { standbyGuards(); return 0; }

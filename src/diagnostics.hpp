@@ -5,6 +5,15 @@
 #include <cstdio>
 
 namespace together::mhw {
+// Detailed snapshots are only useful to the offline simulation.
+#if defined(TOGETHER_SIMULATION) && !defined(TOGETHER_RELEASE_LOG)
+inline constexpr bool verboseTrace = true;
+#else
+inline constexpr bool verboseTrace = false;
+#endif
+
+inline bool verboseTraceEnabled() noexcept { return verboseTrace; }
+
 // The same hunt has the same label on each PC, even after a heartbeat.
 // Diagnostics only. Matching, joining and de-duplication use the full fields.
 inline unsigned huntLabel(Hunt hunt) noexcept {

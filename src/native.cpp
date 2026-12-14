@@ -106,6 +106,7 @@ struct Trace {
     State previous{};
     Ms last{};
     void sample(Hunt hunt, const State& s, const char* source, Ms now, Ms start) {
+        if (!verboseTraceEnabled()) return;
         const auto age = now - start;
         const Ms interval = age < 15000 ? 2000 : age < 60000 ? 10000 : 30000;
         if (last && now - last < interval && (s == previous ||
@@ -218,7 +219,7 @@ void reportCallback(Ms now) {
     const int outcome = pending.outcome().load();
     if (!outcome || outcome == pending.loggedOutcome) return;
     pending.loggedOutcome = outcome;
-    logHunt(pending.hunt, "native join callback accepted=%d code=%d elapsed_ms=%llu",
+    if constexpr (verboseTrace) logHunt(pending.hunt, "native join callback accepted=%d code=%d elapsed_ms=%llu",
             outcome > 0, (outcome > 0 ? outcome : -outcome) - 1,
             static_cast<unsigned long long>(now - pending.time));
 }
@@ -424,7 +425,7 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
         logLocalState(hunt, net, q, "refused", 0);
         return false;
     }
-    logHunt(hunt, "native submit checks passed category=%d members=%u capacity=%u",
+    if constexpr (verboseTrace) logHunt(hunt, "native submit checks passed category=%d members=%u capacity=%u",
             row.category, record.members(), record.capacity());
     ++pending.cursor;
     pending.outcome().store(0);
@@ -452,10 +453,10 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
     local.edges = events();
     local.time = pending.time;
     local.dirtyStart = at<Byte>(net, 0x549D5) || at<Byte>(net, 0x5837A2) || at<Byte>(net, 0x5837C9);
-    logHunt(hunt, "join context prior_request_flags=%d observers=%d selection_kind=%u page=%u",
+    if constexpr (verboseTrace) logHunt(hunt, "join context prior_request_flags=%d observers=%d selection_kind=%u page=%u",
             local.dirtyStart, recoveryObservers, at<unsigned>(screen, 0x2918), at<unsigned>(screen, 0x291C));
     logLocalState(hunt, net, q, "pre_select", 0);
-    logHunt(hunt, "native selecting quest category=%d", row.category);
+    if constexpr (verboseTrace) logHunt(hunt, "native selecting quest category=%d", row.category);
     if (!selectQuest(q, hunt.number)) {
         logHunt(hunt, "native selection did not enter standby category=%d quest_state=%d number_match=%d",
                 row.category, at<int>(q, 0x54), currentNumber(q) == hunt.number);
@@ -465,7 +466,7 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
     }
 
     local.index = at<int>(q, 0x12FF0);
-    logHunt(hunt, "native selection confirmed - requesting SOS room");
+    if constexpr (verboseTrace) logHunt(hunt, "native selection confirmed - requesting SOS room");
     // Same SOS state and by-ID request as the nonzero room branch at 0x1B032C1.
     set<Byte>(net, 0x5837A2, 1);
     fn<Toggle>(markRescue)(net, true);
@@ -486,7 +487,7 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
         logHunt(hunt, "native join not queued category=%d rollback=%d", row.category, rollback);
         return false;
     }
-    logHunt(hunt, "native room request returned queued=1");
+    if constexpr (verboseTrace) logHunt(hunt, "native room request returned queued=1");
     set<Byte>(net, 0x5837C9, 1);
     fn<void (*)(Address)>(afterRequest)(q);
     logLocalState(hunt, net, q, "queued", tickMs() - pending.time);
@@ -514,6 +515,7 @@ bool residualRequest(Address net, Address q, Party party, Ms now) {
 }
 
 void logLocalState(Hunt hunt, Address net, Address q, const char* origin, Ms elapsed) {
+    if (!verboseTraceEnabled()) return;
     if (std::string_view(origin) == "status") {
         logHunt(hunt, "recovery delayed=%d pending=%d stalled_samples=%u saw_room=%d saw_panel=%d "
                 "changed_target=%d prior_flags=%d observers=%d residual=%d reset_pending=%d",
@@ -540,7 +542,7 @@ void observeHost(Hunt hunt, Address net, Address q, Ms now) {
     hostTrace.trace.sample(current, state, "leader", now, hostTrace.began);
     if (state.questState != 1 || !state.number || !inTown() || !inSession(net, 1) ||
         (!hunt.valid() && !state.same) || now - hostTrace.began >= 300000) {
-        logHunt(current, "host local observation ended elapsed_ms=%llu", now - hostTrace.began);
+        if constexpr (verboseTrace) logHunt(current, "host local observation ended elapsed_ms=%llu", now - hostTrace.began);
         hostTrace = {};
     }
 }
@@ -612,7 +614,7 @@ bool panelReady(Ms now, const State& state) {
         local.lastSample = now;
         if (++local.samples >= 3 && now - local.visible >= 300) {
             local.confirmed = true;
-            logHunt(local.hunt, "native standby confirmed room_match=1 approval=2 phase=1 "
+            if constexpr (verboseTrace) logHunt(local.hunt, "native standby confirmed room_match=1 approval=2 phase=1 "
                     "panel_stable_ms=%llu samples=%u calls=%u elapsed_ms=%llu",
                     now - local.visible, local.samples, local.calls, now - local.time);
             return true;
@@ -627,7 +629,7 @@ bool panelReady(Ms now, const State& state) {
 JoinProgress preparePanel(Address net, Address q, Ms now, const State& state) {
     if (!local.connected) {
         local.connected = now;
-        logHunt(local.hunt, "native room confirmed approval=2 phase=1 callback=%d elapsed_ms=%llu waiting_for_panel=1",
+        if constexpr (verboseTrace) logHunt(local.hunt, "native room confirmed approval=2 phase=1 callback=%d elapsed_ms=%llu waiting_for_panel=1",
                 pending.outcome().load() > 0, now - local.time);
     }
     const auto age = now - local.connected;
@@ -649,7 +651,7 @@ JoinProgress preparePanel(Address net, Address q, Ms now, const State& state) {
     const char* guard = pending.outcome().load() <= 0 ? "no_accept_callback" : verifyUi(state);
     if (guard) {
         if (!local.guard || (std::string_view(local.guard) != guard && now - local.lastGuard >= 500)) {
-            logHunt(local.hunt, "native finish held reason=%s wait_ms=%llu", guard, age);
+            if constexpr (verboseTrace) logHunt(local.hunt, "native finish held reason=%s wait_ms=%llu", guard, age);
             local.lastGuard = now;
         }
         local.guard = guard;
@@ -660,10 +662,10 @@ JoinProgress preparePanel(Address net, Address q, Ms now, const State& state) {
     const int before = local.next;
     const int expected = before == 0 ? 2 : before == 2 ? 4 : 5;
     ++local.calls;
-    logHunt(local.hunt, "native finish begin call=%u step=%d wait_ms=%llu", local.calls, before, age);
+    if constexpr (verboseTrace) logHunt(local.hunt, "native finish begin call=%u step=%d wait_ms=%llu", local.calls, before, age);
     local.next = advanceOriginal(local.screen, before);
     local.blocked = local.next != expected;
-    logHunt(local.hunt, "native finish returned step=%d next=%d expected=%d stop=%d",
+    if constexpr (verboseTrace) logHunt(local.hunt, "native finish returned step=%d next=%d expected=%d stop=%d",
             before, local.next, expected, local.blocked);
     if (local.next == 5 || local.blocked) logLocalState(local.hunt, net, q, "finish_return", now - local.time);
     return JoinProgress::Panel;
@@ -799,7 +801,7 @@ JoinProgress pollJoin(Address net, Address q, Ms now, Party party) {
         pending.lastApproval = status;
         pending.lastPhase = phase;
         pending.lastReport = now;
-        logHunt(pending.hunt, "native join waiting room_match=%d approval=%d phase=%d elapsed_ms=%llu",
+        if constexpr (verboseTrace) logHunt(pending.hunt, "native join waiting room_match=%d approval=%d phase=%d elapsed_ms=%llu",
                 s.same, status, phase, elapsed);
     }
     return JoinProgress::Waiting;
@@ -833,7 +835,7 @@ Notice observeFollow(Address net, Address q, Party party, Ms now) {
     }
     const auto reason = ownerChange(net, q, party);
     if (reason || age >= watchLimit) {
-        logHunt(local.hunt, "follow watch ended reason=%s elapsed_ms=%llu",
+        if constexpr (verboseTrace) logHunt(local.hunt, "follow watch ended reason=%s elapsed_ms=%llu",
                 reason ? reason : "watch_limit", age);
         logLocalState(local.hunt, net, q, "watch_end", age);
         local = {};

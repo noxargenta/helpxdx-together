@@ -134,7 +134,7 @@ struct MenuScan {
             back = d;
             ++activeRows;
         }
-        if (report && (uncertain ? uncertainRows : activeRows) <= 4)
+        if (verboseTraceEnabled() && report && (uncertain ? uncertainRows : activeRows) <= 4)
             logHunt(*report, "closeable window %.*s flags=%X param=%X rno=%X state=%s",
                     static_cast<int>(d.name.size()), d.name.data(), d.flags, d.param, d.rno,
                     uncertain ? "advisory" : "active");
@@ -203,7 +203,7 @@ MenuScan scanMenus(Address manager, const Hunt* report = nullptr, Address joined
                  !at<int>(object, 0x28F0) && !at<int>(object, 0x366C) && !at<Address>(object, 0x2980)))) {
                 ++scan.closeableRows;
                 ++scan.backgroundRows;
-                if (report) logHunt(*report, "selection window 9/8/0 state=background");
+                if (verboseTraceEnabled() && report) logHunt(*report, "selection window 9/8/0 state=background");
                 continue;
             }
             scan.classifyMenu(d, report);
@@ -223,7 +223,7 @@ MenuScan scanMenus(Address manager, const Hunt* report = nullptr, Address joined
             scan.unknown = d;
             state = "unknown";
         }
-        if (report && scan.saveRows + scan.prepareRows <= 8)
+        if (verboseTraceEnabled() && report && scan.saveRows + scan.prepareRows <= 8)
             logHunt(*report, "protected window %.*s flags=%X param=%X rno=%X state=%s",
                             static_cast<int>(name.size()), name.data(), d.flags, d.param, d.rno, state);
     }
@@ -310,6 +310,7 @@ const char* observationReason() noexcept {
 }
 
 void logObservation(Hunt hunt, Ms now, bool accepted) noexcept {
+    if (!verboseTraceEnabled()) return;
     const auto& candidate = observed.candidate;
     const auto gap = observed.samples ? static_cast<long long>(now - observed.last) : -1LL;
     const bool metadata = candidate.stamp.size && candidate.stamp.modified;
@@ -322,6 +323,7 @@ void logObservation(Hunt hunt, Ms now, bool accepted) noexcept {
 }
 
 void logMenuSnapshot(Hunt hunt, Address manager) noexcept {
+    if (!verboseTraceEnabled()) return;
     const auto scan = scanMenus(manager, &hunt);
     logHunt(hunt, "menu snapshot gui_valid=%d rows=%u capacity=%u widget=%d save_rows=%u resident_count=%u "
                   "duplicates=%u prepare_rows=%u silent=%u reason=%s truncated=%d "
