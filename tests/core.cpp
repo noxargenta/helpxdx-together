@@ -1,0 +1,297 @@
+#include "together.hpp"
+#include "record.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+using namespace together;
+
+namespace {
+unsigned checks{};
+#define CHECK(expr) do { ++checks; if (!(expr)) { std::fprintf(stderr, "%d failed %s\n", __LINE__, #expr); std::exit(1); } } while (0)
+constexpr Party host{0x0186000000000101ULL, 0x0110000100000001ULL, 0x0110000100000001ULL};
+constexpr Party member{host.hall, host.owner, host.owner + 1};
+constexpr Hunt sos{host.hall + 1, 0x71023456789aULL, 66801};
+constexpr Offer event{host.hall, host.owner, sos, 100, 100};
+struct Team {
+    Follower follow;
+    Frame f{member, 100, 2000, {}, true};
+    Team() {
+        CHECK(follow.enabled());
+        CHECK(follow.update(f).action == Action::None);
+        f.remote = event;
+    }
+    Step next() { return follow.update(f); }
+    void inspect() {
+        auto s = next();
+        CHECK(s.action == Action::Inspect && s.hunt == sos);
+    }
+};
+
+void commands() {
+    CHECK(parseCommand("/helpxdx on") == Command::On);
+    CHECK(parseCommand(" \t/helpxdx  off \r") == Command::Off);
+    for (auto s : {"", " ", "on", "/helpxdx", "/helpxdx off now", "/helpxdxoff", "x/helpxdx off", "/helpxdx off!"})
+        CHECK(parseCommand(s) == Command::Other);
+    Team t;
+    t.inspect();
+    CHECK(t.follow.command(Command::Off) == Notice::Off);
+    CHECK(!t.follow.enabled());
+    CHECK(t.follow.command(Command::Off) == Notice::Off);
+    CHECK(t.next().action == Action::None);
+    CHECK(t.follow.command(Command::On) == Notice::On);
+    CHECK(t.next().action == Action::None);
+    CHECK(t.next().action == Action::None);
+    CHECK(Follower{}.enabled());
+}
+
+void codec() {
+    auto wire = encode(event);
+    CHECK(wire.back() == 0);
+    CHECK(std::string_view(wire.data()).size() == 91);
+    CHECK(decode(wire.data()) == event);
+    std::string w(wire.data());
+    CHECK(!decode(w + "a"));
+    for (size_t i = 0; i < w.size(); ++i) {
+        CHECK(!decode(std::string_view(w).substr(0, i)));
+        std::string bad(w);
+        bad[i] = 'g';
+        CHECK(!decode(bad));
+    }
+    CHECK(event.valid(member, 100));
+    CHECK(!event.valid(host, 100));
+    CHECK(!event.valid(member, 98));
+    CHECK(!event.valid(member, 105));
+    auto o = event;
+    o.pulse = 116;
+    CHECK(!o.valid(member, 116));
+    o = event;
+    o.owner++;
+    CHECK(!o.valid(member, 100));
+    o = event;
+    o.hall++;
+    CHECK(!o.valid(member, 100));
+    o = event;
+    o.hunt.room = host.hall;
+    CHECK(!o.valid(member, 100));
+    o.hunt.room = host.owner;
+    CHECK(!o.valid(member, 100));
+    o = event;
+    o.hunt.started = 0;
+    CHECK(!o.valid(member, 100));
+}
+
+void leader() {
+    Leader l;
+    l.selected(member, sos, 1000);
+    CHECK(!l.update(member, 100, 1111, true, true, false).send);
+    l.selected(host, sos, 1000);
+    CHECK(!l.update(host, 100, 1100, true, false, false).send);
+    auto c = l.update(host, 100, 1200, true, true, false);
+    CHECK(c.send && decode(c.value.data()) == event);
+    CHECK(!l.update(host, 100, 1250, true, true, false).send);
+    auto pulse = l.update(host, 101, 2100, true, true, false);
+    CHECK(pulse.send && decode(pulse.value.data())->issued == 100);
+    auto clear = l.update(host, 101, 2200, false, true, false);
+    CHECK(clear.send && clear.value[0] == 0);
+    CHECK(!l.update(host, 101, 2300, true, true, false).send);
+    l.selected(host, sos, 3000);
+    CHECK(l.update(host, 103, 3400, true, true, false).send);
+    clear = l.update(host, 103, 3500, true, false, true);
+    CHECK(clear.send && clear.value[0] == 0);
+    l.selected(host, sos, 4000);
+    CHECK(!l.update(host, 123, 21000, true, true, false).send);
+}
+
+void follower() {
+    Team t;
+    t.inspect();
+    CHECK(t.next().action == Action::None);
+    t.f.check = Check::Menu;
+    CHECK(t.next().action == Action::CloseMenu);
+    CHECK(t.next().action == Action::None);
+    t.f.tick += 240;
+    CHECK(t.next().action == Action::CloseMenu);
+    t.f.check = Check::Ready;
+    CHECK(t.next().action == Action::Join);
+    t.follow.submitted(true);
+    CHECK(t.next().action == Action::None);
+    t.f.joined = true;
+    CHECK(t.next().notice == Notice::Joined);
+    t.f.joined = false;
+    CHECK(t.next().action == Action::None);
+    t.f.remote->issued++;
+    t.f.remote->pulse++;
+    CHECK(t.next().action == Action::None);
+    t.f.remote->hunt.room++;
+    CHECK(t.next().action == Action::Inspect);
+    t.f.check = Check::Full;
+    CHECK(t.next().notice == Notice::Full);
+    CHECK(t.next().notice == Notice::None);
+}
+
+void edgeCases() {
+    Team busy;
+    busy.f.idle = false;
+    CHECK(busy.next().notice == Notice::Busy);
+    busy.f.idle = true;
+    CHECK(busy.next().action == Action::None);
+    Team interrupted;
+    interrupted.inspect();
+    interrupted.f.idle = false;
+    interrupted.f.check = Check::Ready;
+    CHECK(interrupted.next().notice == Notice::Busy);
+    Team switched;
+    switched.inspect();
+    switched.f.party.owner += 3;
+    switched.f.check = Check::Ready;
+    CHECK(switched.next().action == Action::None);
+    CHECK(switched.follow.stage() == Stage::Idle);
+    Team cancelled;
+    cancelled.inspect();
+    cancelled.f.remote.reset();
+    cancelled.f.check = Check::Ready;
+    CHECK(cancelled.next().notice == Notice::Expired);
+    Team stale;
+    stale.inspect();
+    stale.f.now += 5;
+    CHECK(stale.next().notice == Notice::Expired);
+    Team failed;
+    failed.inspect();
+    failed.f.check = Check::Ready;
+    CHECK(failed.next().action == Action::Join);
+    failed.follow.submitted(false);
+    CHECK(failed.next().notice == Notice::Failed);
+    Team newPlayer;
+    Follower late;
+    CHECK(late.update(newPlayer.f).action == Action::None);
+    CHECK(late.update(newPlayer.f).action == Action::None);
+}
+
+std::string binary(const QuestRecord& r) {
+    constexpr char table[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (size_t i = 0; i < r.size; i += 3) {
+        unsigned v = (r.data[i] << 16) | (r.data[i + 1] << 8) | r.data[i + 2];
+        out += table[v >> 18];
+        out += table[(v >> 12) & 63];
+        out += i + 1 < r.size ? table[(v >> 6) & 63] : '=';
+        out += i + 2 < r.size ? table[v & 63] : '=';
+    }
+    return out;
+}
+
+void group() {
+    Leader leader;
+    std::array<Follower, 3> players;
+    auto frame = [](unsigned i, Seconds when, std::optional<Offer> msg) {
+        Party view{host.hall, host.owner, host.owner + i + 1};
+        return Frame{view, when, Ms{when} * 1000, msg, true};
+    };
+    for (unsigned i = 0; i < 3; ++i) players[i].update(frame(i, 99, {}));
+    leader.selected(host, sos, 99500);
+    CHECK(!leader.update(host, 99, 99750, true, false, false).send);
+    auto signal = leader.update(host, 100, 100000, true, true, false);
+    CHECK(signal.send);
+    auto msg = decode(signal.value.data());
+    std::array<unsigned, 3> attempts{};
+    // Two idle followers see the same SOS. The third is already on a quest.
+    for (unsigned i = 0; i < 3; ++i) {
+        auto f = frame(i, 100, msg);
+        f.idle = i != 2;
+        auto action = players[i].update(f);
+        if (i < 2) CHECK(action.action == Action::Inspect && action.hunt == sos);
+        else CHECK(action.notice == Notice::Busy);
+    }
+    for (unsigned second = 100; second <= 115; ++second) {
+        auto change = leader.update(host, second, Ms{second} * 1000, true, true, false);
+        if (change.send) msg = decode(change.value.data());
+        for (unsigned i = 0; i < 3; ++i) {
+            auto f = frame(i, second, msg);
+            f.check = Check::Ready;
+            auto action = players[i].update(f);
+            if (action.action == Action::Join) {
+                ++attempts[i];
+                CHECK(action.hunt == sos);
+                players[i].submitted(true);
+            }
+            if (second == 101 && i < 2) {
+                f.joined = i == 0;
+                f.failed = i == 1;
+                f.check = i == 1 ? Check::Full : Check::Ready;
+                auto end = players[i].update(f);
+                CHECK(end.notice == (i == 0 ? Notice::Joined : Notice::Full));
+            }
+        }
+    }
+    CHECK(attempts[0] == 1 && attempts[1] == 1 && attempts[2] == 0);
+    CHECK(!msg && !leader.target().valid());
+    Follower late;
+    auto stale = frame(0, 100, event);
+    CHECK(late.update(stale).action == Action::None);
+    stale.now = 101;
+    stale.remote->pulse = 101;
+    CHECK(late.update(stale).action == Action::None);
+    stale.remote->hunt.started++;
+    CHECK(late.update(stale).action == Action::Inspect);
+    stale.tick += 10001;
+    stale.check = Check::Ready;
+    CHECK(late.update(stale).notice == Notice::Expired);
+}
+
+void records() {
+    QuestRecord r{};
+    r.size = 253;
+    r.data[1] = 'A';
+    r.data[40] = 7;
+    r.data[249] = 4;
+    r.data[204] = 1;
+    for (unsigned i = 0; i < 4; ++i) r.data[192 - i] = std::uint8_t(sos.number >> (i * 8));
+    for (unsigned i = 0; i < 8; ++i) r.data[212 - i] = std::uint8_t(sos.started >> (i * 8));
+    auto text = binary(r);
+    auto read = parseRecord("253", text);
+    CHECK(read && read->data == r.data);
+    CHECK(read->number() == sos.number);
+    CHECK(read->start() == sos.started);
+    CHECK(read->members() == 1);
+    CHECK(read->verify(sos) == Check::Ready);
+    for (auto size : {"", "-1", "0", "0253", "252", "254", "256", "253 ", "a53"})
+        CHECK(!parseRecord(size, text));
+    for (size_t i = 0; i < text.size(); ++i) {
+        CHECK(!parseRecord("253", std::string_view(text).substr(0, i)));
+        auto bad = text;
+        bad[i] = '!';
+        CHECK(!parseRecord("253", bad));
+    }
+    text[text.size() - 3] = 'B';
+    CHECK(!parseRecord("253", text));
+    Hunt wrong = sos;
+    wrong.started++;
+    CHECK(read->verify(wrong) == Check::Unavailable);
+    wrong = sos;
+    wrong.number++;
+    CHECK(read->verify(wrong) == Check::Unavailable);
+    r.data[249] = 5;
+    CHECK(r.verify(sos) == Check::Unavailable);
+    r.data[249] = 4;
+    for (size_t i = 1; i < 4; ++i) {
+        r.data[1 + 47 * i] = 'B';
+        r.data[40 + 47 * i] = std::uint8_t(i + 10);
+        CHECK(r.members() == i + 1);
+        CHECK(r.verify(sos) == (i == 3 ? Check::Full : Check::Ready));
+    }
+}
+}
+
+int main() {
+    commands();
+    codec();
+    leader();
+    follower();
+    edgeCases();
+    group();
+    records();
+    std::printf("Passed %u checks\n", checks);
+}

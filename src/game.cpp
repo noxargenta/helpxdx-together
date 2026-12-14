@@ -1,0 +1,314 @@
+#include "game.hpp"
+
+#include <array>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+
+namespace together::mhw {
+namespace {
+using Byte = std::uint8_t;
+Steam steam;
+Follower follower;
+Leader leader;
+
+struct Event {
+    Command cmd{};
+    Id hall{};
+    Hunt hunt{};
+};
+
+// Hooks can run outside sMhMain::move. Queue value copies, never UI object pointers.
+struct Inbox {
+    SRWLOCK lock = SRWLOCK_INIT;
+    std::array<Event, 32> items{};
+    unsigned first{};
+    unsigned count{};
+    void post(const Event& event) noexcept {
+        AcquireSRWLockExclusive(&lock);
+        if (count == items.size()) {
+            first = (first + 1) % items.size();
+            --count;
+        }
+        items[(first + count++) % items.size()] = event;
+        ReleaseSRWLockExclusive(&lock);
+    }
+    bool pop(Event& result) noexcept {
+        AcquireSRWLockExclusive(&lock);
+        bool found = count > 0;
+        if (found) {
+            result = items[first];
+            first = (first + 1) % items.size();
+            --count;
+        }
+        ReleaseSRWLockExclusive(&lock);
+        return found;
+    }
+} inbox;
+
+struct Lookup {
+    Ms requested{};
+    Ms lastCheck{};
+    Ms began{};
+    unsigned tries{};
+    bool allowed{};
+    std::optional<QuestRecord> record{};
+} lookup;
+
+void message(Notice n, Hunt hunt = {}) {
+    auto channelManager = singleton(chat);
+    if (!channelManager || n == Notice::None) return;
+    char text[368]{};
+    const char* body{};
+    switch (n) {
+    case Notice::Boot: body = "自动跟随已开启，输入 /helpxdx off 关闭。"; break;
+    case Notice::On: body = "自动跟随已开启。"; break;
+    case Notice::Off: body = "自动跟随已关闭，输入 /helpxdx on 开启。"; break;
+    case Notice::Busy: body = "已有任务或当前无法接取，已跳过本次救援。"; break;
+    case Notice::Expired: body = "所长已取消或本次跟随已过期。"; break;
+    case Notice::Full: body = "跟随失败，救援任务人数已满。"; break;
+    case Notice::Unavailable: body = "跟随失败，无法核实救援场次或不满足参加条件。"; break;
+    case Notice::Failed: body = "跟随失败，请查看游戏的任务状态。"; break;
+    case Notice::Joined: {
+        const char* name = fn<const char* (*)(Address, unsigned, int)>(questName)(
+            singleton(quest), hunt.number, 0);
+        if (name && name[0] && strnlen(name, 200) < 200) {
+            std::snprintf(text, sizeof(text),
+                "[helpxdx-together] 已跟随所长接取「%s」，请自行确认出发。", name);
+        } else body = "已跟随所长接取救援任务，请自行确认出发。";
+        break;
+    }
+    default: return;
+    }
+    if (body) std::snprintf(text, sizeof(text), "[helpxdx-together] %s", body);
+    fn<void (*)(Address, const char*, float, int, bool)>(localMessage)(
+        channelManager, text, 0.0f, -1, false);
+}
+
+Party partyNow(Address net) {
+    if (!inSession(net, 1)) return {};
+    Party p = steam.party(at<Id>(net, 0x54228));
+    if (p.valid() && p.isHost() != fn<bool (*)(Address, unsigned)>(isLeader)(net, 1)) return {};
+    return p;
+}
+
+void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancelled) {
+    const auto change = leader.update(party, now, tick, follower.enabled(), joined, cancelled);
+    if (!change.send) return;
+    if (!steam.write(party, change.value)) {
+        log("member data unavailable");
+    } else if (!change.value[0]) {
+        log("host cleared SOS");
+    } else if (auto offer = decode(change.value.data()); offer && offer->issued == offer->pulse) {
+        log("host published SOS");
+    }
+}
+
+void request(Hunt hunt, Ms now) {
+    lookup.requested = now;
+    ++lookup.tries;
+    if (!steam.request(hunt.room)) log("Steam room query deferred");
+}
+
+std::optional<QuestRecord> readTarget(Id room) {
+    const auto size = steam.field(room, "BinarySize");
+    if (size != "253") return {};
+    return parseRecord("253", steam.field(room, "BinaryData"));
+}
+
+Check inspect(Address q, Hunt target, Ms tick) {
+    if (tick - lookup.lastCheck < 65) return Check::Pending;
+    lookup.lastCheck = tick;
+    const bool fresh = steam.fresh(target.room);
+    auto record = fresh ? readTarget(target.room) : std::nullopt;
+    if (!record || record->verify(target) == Check::Unavailable) {
+        if (tick - lookup.requested >= 900 && lookup.tries < 3) request(target, tick);
+        return tick - lookup.requested < 1500 && tick - lookup.began < 10000
+            ? Check::Pending : Check::Unavailable;
+    }
+    if (tick - lookup.requested >= 1500) {
+        lookup.tries = 0;
+        request(target, tick);
+        return Check::Pending;
+    }
+    if (record->verify(target) == Check::Full) return Check::Full;
+    if (!lookup.allowed || !lookup.record || lookup.record->data != record->data) {
+        if (!eligible(q, *record)) return Check::Unavailable;
+        lookup.allowed = true;
+        lookup.record = record;
+    }
+    switch (menuState(singleton(gui))) {
+    case Menu::Back: return Check::Menu;
+    case Menu::Wait: return Check::Pending;
+    case Menu::None: break;
+    }
+    return Check::Ready;
+}
+
+bool confirm(const Party& party, Hunt hunt, Address net, Address q) {
+    const auto current = partyNow(net);
+    if (party != current || !follower.enabled() || !idle(net, q)) return false;
+    auto latest = steam.read(current);
+    if (!latest || !latest->valid(current, steam.now()) || latest->hunt != hunt) return false;
+    if (!steam.fresh(hunt.room)) return false;
+    const auto verified = readTarget(hunt.room);
+    return verified && menuState(singleton(gui)) == Menu::None && submit(net, q, hunt, *verified);
+}
+
+bool steamReady{};
+Steam::State lastSteamState{Steam::State::Ready};
+const char* connectionMessage(Steam::State state) {
+    switch (state) {
+    case Steam::State::MissingLibrary: return "waiting for steam_api64.dll";
+    case Steam::State::MissingExports: return "Steam matchmaking exports unavailable";
+    case Steam::State::NoUser: return "waiting for Steam login";
+    case Steam::State::NoInterfaces: return "waiting for Steam interface initialization";
+    case Steam::State::NoTime: return "waiting for Steam server time";
+    case Steam::State::NoIdentity: return "waiting for Steam user identity";
+    default: return "Steam matchmaking available";
+    }
+}
+bool bootShown{};
+Ms entered{};
+Ms lastUpdate{};
+Ms retrySteam{};
+bool previousInGame{};
+bool frameSeen{};
+Party previousParty{};
+}
+
+void command(Command cmd) {
+    if (cmd == Command::Off) cancelBack();
+    inbox.post({cmd, {}, {}});
+}
+
+void observeSelection(Address net, unsigned index) {
+    if (!net || net != singleton(network) || !inSession(net, 1) ||
+        !fn<bool (*)(Address, unsigned)>(isLeader)(net, 1)) return;
+    const auto count = at<unsigned>(net, 0x53890);
+    const auto results = at<Address>(net, 0x538A0);
+    if (!results || index >= count || count > 512) return;
+    const auto entry = at<Address>(results, index * sizeof(Address));
+    if (!entry) return;
+    const auto fields = at<Address>(entry, 0x10);
+    const auto original = at<Address>(entry, 0x28);
+    if (!fields) return;
+    auto room = at<Id>(entry, 0x20);
+    if (original) {
+        const auto other = at<Id>(original, 0x178);
+        if (room && other && room != other) return;
+        if (!room) room = other;
+    }
+    const Hunt hunt{room, at<Id>(fields, 0x120), at<unsigned>(fields, 0x110)};
+    if (!hunt.valid() || !at<Id>(fields, 0x118)) {
+        log("SOS row incomplete");
+        return;
+    }
+    inbox.post({Command::Other, at<Id>(net, 0x54228), hunt});
+}
+
+void update() {
+    const auto tick = tickMs();
+    if (tick - lastUpdate < 45) return;
+    lastUpdate = tick;
+    const auto pl = singleton(player);
+    const auto q = singleton(quest);
+    const auto net = singleton(network);
+    const auto manager = singleton(gui);
+    if (!frameSeen) {
+        frameSeen = true;
+        log("main update active");
+    }
+    if (!steamReady && tick >= retrySteam) {
+        steamReady = steam.connect();
+        if (steamReady || !retrySteam || lastSteamState != steam.state()) {
+            lastSteamState = steam.state();
+            log(connectionMessage(lastSteamState));
+        }
+        retrySteam = tick + 5000;
+    }
+    const bool inGame = pl && at<Address>(pl, 0x50) && q && manager && singleton(chat);
+    if (!inGame) {
+        if (previousInGame) {
+            cancelBack();
+            leader = {};
+            follower.update({});
+            lookup = {};
+            requestFailed(net, q, tick);
+        }
+        previousInGame = false;
+        previousParty = {};
+        entered = 0;
+        return;
+    }
+    previousInGame = true;
+    if (!entered) entered = tick;
+    if (!bootShown && tick - entered >= 2000 && at<Address>(manager, 0x13FD0) && inTown()) {
+        bootShown = true;
+        if (follower.enabled()) message(Notice::Boot);
+        log("hunter active");
+    }
+    const auto party = steamReady ? partyNow(net) : Party{};
+    if (party != previousParty) {
+        if (party.valid()) log(party.isHost() ? "hall role - leader" : "hall role - follower");
+        else log("hall no longer confirmed");
+        previousParty = party;
+    }
+    auto now = party.valid() ? steam.now() : 0;
+    Event event;
+    while (inbox.pop(event)) {
+        if (event.cmd != Command::Other) {
+            const auto notice = follower.command(event.cmd);
+            if (!follower.enabled()) publish(party, now, tick, false, true);
+            message(notice);
+            log(follower.enabled() ? "enabled" : "disabled locally");
+        } else if (follower.enabled() && party.isHost() && event.hall == party.hall) {
+            if (leader.target().valid() && leader.target() != event.hunt)
+                publish(party, now, tick, false, true);
+            leader.selected(party, event.hunt, tick);
+            log("host selected SOS");
+        }
+    }
+    const auto chosen = leader.target();
+    if (chosen.valid()) {
+        bool cancelled = at<int>(q, 0x54) != 1 || currentNumber(q) != chosen.number;
+        publish(party, now, tick, standby(net, q, chosen), cancelled);
+    }
+
+    const auto target = follower.target();
+    const bool failed = requestFailed(net, q, tick);
+    Frame frame{party, now, tick};
+    if (follower.enabled() && party.valid() && !party.isHost()) frame.remote = steam.read(party);
+    frame.idle = follower.enabled() && party.valid() && !party.isHost() && idle(net, q);
+    if (follower.stage() == Stage::Inspecting && frame.idle && frame.remote &&
+        frame.remote->hunt == target && frame.remote->valid(party, now)) {
+        frame.check = inspect(q, target, tick);
+    }
+    if (follower.stage() == Stage::Submitted) {
+        frame.joined = standby(net, q, target);
+        frame.failed = failed;
+        if (failed) {
+            const auto record = readTarget(target.room);
+            if (record && record->verify(target) == Check::Full) frame.check = Check::Full;
+        }
+    }
+    const auto step = follower.update(frame);
+    if (follower.stage() != Stage::Inspecting) cancelBack();
+    if (step.notice != Notice::None) {
+        message(step.notice, step.hunt);
+        log("follow outcome", static_cast<unsigned>(step.notice));
+    }
+    switch (step.action) {
+    case Action::Inspect:
+        lookup = {};
+        lookup.began = tick;
+        request(step.hunt, tick);
+        log("checking exact SOS room");
+        break;
+    case Action::CloseMenu: requestBack(); break;
+    case Action::Join: follower.submitted(confirm(party, step.hunt, net, q)); break;
+    default: break;
+    }
+}
+
+} // namespace together::mhw

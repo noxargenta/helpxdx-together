@@ -1,0 +1,6 @@
+.research/
+out/
+build/
+dist/
+.vs/
+*.user

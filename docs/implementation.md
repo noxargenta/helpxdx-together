@@ -1,0 +1,25 @@
+# 15.23.00 实现依据
+
+适用 Steam App 582010，构建 15539686，窗口版本 421810。开发机的游戏主程序 SHA-256 为 `C2EBBBD2C49F216D484E31A5219BED419EB1E5E7D206D02CBA040A3AB79D90EA`。版本表使用加载后的映像相对偏移，启动时检查 PE 时间戳、映像大小、函数入口与救援分支的直接调用关系。不要将这些位置照搬到其它版本。
+
+## 公开资料
+
+- [LuaEngine](https://github.com/HalcyonAlcedo/LuaEngine/tree/c883a00) 的 `dllmain.cpp` 展示了加载时机和防止重复初始化的方法，现有 Lua 任务表没有公开按场次加入救援的操作。
+- [mhw-toolkit](https://github.com/eigeen/mhw-toolkit/tree/0a59348) 的 `game_export.rs` 和 `game_util.rs` 提供单例、玩家以及本地系统消息调用约定。
+- [SharpPluginLoader](https://github.com/Fexty12573/SharpPluginLoader/tree/b2ac5cb) 的 `Assets/Common/AddressRecords.json`、`CoreModule.cpp`、`Quest.cs`、`Gui.cs`、`Steam/Matchmaking.cs` 提供帧更新、任务状态、活动窗口和 Steam 接口参考。[开发文档](https://fexty12573.github.io/SharpPluginLoader/Development/)
+- [Steamworks ISteamMatchmaking](https://partner.steamgames.com/doc/api/ISteamMatchmaking) 提供 GetLobbyOwner、GetLobbyMemberData、SetLobbyMemberData、RequestLobbyData 和 GetLobbyData。[ISteamUtils](https://partner.steamgames.com/doc/api/ISteamUtils) 提供服务器时间。游戏已经加载 steam_api64.dll。
+- [SafetyHook](https://github.com/cursey/safetyhook) 与 [Zydis](https://github.com/zyantific/zydis/tree/v4.1.0) 静态链接，使用 [LuaEngine 收录的合并源文件](https://github.com/HalcyonAlcedo/LuaEngine/tree/c883a00/deps/safetyhook)。许可文本随包提供。
+
+## 本机核对
+
+- 玩家聊天界面从 `0x1D7E1A0` 调用 `0x1A53100`，传入已编辑文本，调用后原版清除发送标志。更早版本的开源样例挂在输入框清空例程。这里选择在发送入口消费本地命令。右侧系统提示由 `0x1A540D0` 在本机生成。
+- `sMhNetwork` 的索引 1 是集会所，索引 0 是任务，状态结构间距 `0xAE0`。当前 Steam 大厅号分别在 `+0x54228` 和 `+0x53748`。用原版的联网状态和 Steam 所长身份交叉检查。
+- 所长进入救援分支时，`uGUIQuestSelect` 在 `0x1141B5A` 调用 `0x1B03280(net, 0, index)`。普通集会所任务走 `0x1B02E20`。列表由 `net+0x53890` 和 `net+0x538A0` 给出，条目的 `+0x10` 是解出的任务，`+0x20` 是原版用于指定目标的大厅号。索引只在所长本机有效，绝不传给队员。
+- 目的场次由 Steam 任务大厅号、任务编号和救援起算时间共同识别。消息只存于当前玩家在集会所的成员数据。队员只读当前所长名下的键。初次进入、重新启用和所长切换时忽略已经存在的广播。
+- Steam 匹配信息的 `BinarySize` 与 `BinaryData` 在 `0x21E0060` 读取。原版 `cSessionBinaryQuest` 的虚函数表在 `0x324CFF8`，对象长 `0x188`。长度函数 `0x1315880` 返回 253。构造与解包入口为 `0x1313560` 和 `0x1315650`。网络记录首字节为模式，随后四个 47 字节成员、27 字节任务、29 字节扩展数据和 8 字节状态。整数按大端排列。
+- 原版数据检查使用独立生成的样本，在隔离的 x64 仿真环境运行本机原版解码例程，系统锁和内存拷贝使用本地测试替身。原版读取任务号 66801，两个时间字段分别为 1700000100 和 1700000112，上限 4，四个成员位置中只有第一个有效。样本仅用于检查格式。没有在仓库里分发游戏代码、存档或联机采样。
+- 原版 `sQuest+0x54` 等于 1 是已接取，`+0x4C` 是任务号，`+0x12FF0` 是选中索引。原版撤销路径将这三个值依次重置为 0、-1、-1。游戏载入和加入审批是异步的。只检查接取标志会过早显示成功。
+
+## 验证范围
+
+上述依据来自所列开源资料、本机该版本运行时代码和离线数据验证。需要至少两台正常联网的客户端验证实际的集会所广播、任务接取、菜单返回与角色待命。实际测试范围以随包说明为准。

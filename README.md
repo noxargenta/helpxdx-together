@@ -1,0 +1,49 @@
+# helpxdx-together 0.1.1-test
+
+面向 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。此包用于联机验证，尚未确认真实 SOS 能进入待命。旧版已在标题界面加载，实机日志曾显示 Steam 接口未就绪。本版调整了 Steam 接口获取方式，已通过离线模拟，尚未在游戏中复验。
+
+## 安装和卸载
+
+1. 所长和参加测试的队员都要安装同一版模组。先确认 [Stracker's Loader](https://www.nexusmods.com/monsterhunterworld/mods/1982) 及其前置可用。无需额外安装 LuaEngine 或 SharpPluginLoader。安装包不含游戏、加载器或 Steam 文件。
+2. 退出游戏。将 ZIP 中的 `nativePC` 合并到含有 `MonsterHunterWorld.exe` 的目录。最终文件应是 `nativePC\plugins\helpxdx-together.dll`。如有旧测试版，仅覆盖同名 DLL。不要删除整个 plugins 目录。
+3. 建议先备份存档，在仅限邀请的集会所与熟悉的队友测试。先停用可能自动准备或出发的其他插件，便于判断待命效果。
+4. 卸载时退出游戏，删除同名 DLL，可一并删除旁边的 `helpxdx-together.log`。
+
+## 先做两人验证
+
+1. 启动游戏进入据点，观察本人右侧聊天栏有无一次 `[helpxdx-together]` 开启提示。每次启动默认开启，不保存开关。分别输入 `/helpxdx off` 和 `/helpxdx on`，每次应只有本人收到一次提示。若指令被其他玩家看到，先停止测试并检查加载。
+2. 两人进入同一集会所，在各自的 `nativePC\plugins\helpxdx-together.log` 中找到最近的 `0.1.1-test` 启动行。两边都要有 `Steam matchmaking available`，所长应看到 `hall role - leader`，队员应看到 `hall role - follower`。缺任一项就先收集日志，无需反复接任务。
+3. 队员留在据点并保持无任务，所长从「响应救难信号」选一场仍有至少两个空位的 SOS。优先用另一位知情朋友发出的信号。普通集会所任务不会触发。所长获准加入后先留在待命，队员无需自行搜索。
+4. 核对队员进入的是同一场救援，任务发布者和成员一致，且保持待命。由本人决定出发或取消。取消后不应重复接取。下一轮再测试已有任务、用餐和装备菜单，以及所长关闭插件后不再带队。
+5. 失败时提供两端最近一轮启动开始的插件日志，附所长和队员各自看到的提示。无需发送存档、账号、密码或完整游戏目录。
+
+## 日志怎么看
+
+| 最后一条相关记录 | 含义 |
+| --- | --- |
+| `ready - local commands and SOS tracking installed`、`main update active` | 插件加载成功且收到了帧更新，Steam 仍需单独核对 |
+| `waiting for ...`、`Steam matchmaking exports unavailable` | 还在等待 Steam 库、接口、用户或时间，每 5 秒重试 |
+| `host selected SOS`、`host published SOS` | 所长已选择 SOS，后者说明已请求 Steam 写入场次 |
+| `checking exact SOS room` | 队员已收到所长场次，正在查验 |
+| `native SOS join queued` | 队员已提交加入请求，仍需等游戏确认 |
+| `follow outcome` | 后缀 04 已有任务或忙碌，05 过期，06 满员，07 失败，08 待命，09 无法核验或资格不符 |
+| `disabled - ...` | 检测到版本、接口冲突或运行异常，插件已停用 |
+
+## 行为边界
+
+- 开启时会尝试通过游戏的返回键退出已识别的厨房、道具箱、装备等菜单，未确认的编辑可能丢失。保存、已有待命和不支持的状态可能导致跳过或超时。插件不会按下确认出发。
+- 所长关闭后停止发布，队员关闭后停止新的自动跟随。已交给原版处理的请求不会强行撤销。已接任务由玩家自行取消。
+- 所长在 Steam 集会所自己的成员数据里短暂共享集会所、所长、任务大厅标识、任务编号和时间。队员核验目标任务，未使用外部服务器。广播最长 15 秒，停止刷新超过 4 秒视为失效。初次加入集会所、切换所长和重新开启时忽略当时已存在的广播。
+- 插件不能预留名额，加入仍取决于网络、任务容量、参加条件和任务发布者审批。当前是实验版，可能遇到菜单无法退出、加入失败或游戏异常。出现问题先停用。
+
+## 从源码构建
+
+在 Windows 上使用 Visual Studio 2022 的 x64 C++ 工具链、Windows SDK 和 CMake。SafetyHook 使用 C++23。源码包内包含所需第三方源码及许可。
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+编译产物位于 `build\Release\helpxdx-together.dll`。测试使用本地替身，不连接集会所、不操作存档。源码包的 `docs/implementation.md` 列出接口资料和适配依据。

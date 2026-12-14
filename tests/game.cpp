@@ -1,0 +1,546 @@
+#include "game.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+using namespace together;
+using namespace together::mhw;
+
+namespace {
+unsigned checks{};
+#define REQUIRE(x) do { ++checks; if (!(x)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
+
+std::vector<BYTE> image(imageSize), netMem(0x600000), qMem(0x30000), guiMem(0x20000);
+Address net = reinterpret_cast<Address>(netMem.data());
+Address q = reinterpret_cast<Address>(qMem.data());
+Address manager = reinterpret_cast<Address>(guiMem.data());
+Address playerObject, entry, fields, definition, keyboard, object;
+std::vector<std::string> messages;
+Ms clockMs = 100000;
+constexpr Party host{0x0186000000000101ULL, 0x0110000100000001ULL, 0x0110000100000001ULL};
+constexpr Party member{host.hall, host.owner, host.owner + 1};
+Party partyView = host;
+Hunt sos{host.hall + 1, 1700000112, 66801};
+bool onlineHall = true;
+bool onlineQuest = false;
+bool allow = true;
+bool acceptJoin = true;
+bool freshRoom = true;
+bool canSubscribe = true;
+BYTE approvalState = 2;
+int category = 3;
+std::optional<Offer> broadcast;
+Id roomRead{}, roomJoined{};
+unsigned requests{}, joins{}, accepts{}, cancels{}, validators{};
+using Callback = void (*)(void*, bool, BYTE);
+void* who{};
+Callback cb{};
+std::string blob;
+
+Seconds secondsNow() { return static_cast<Seconds>(clockMs / 1000); }
+void step(Ms delta = 60) {
+    clockMs += delta;
+    if (broadcast && !partyView.isHost()) broadcast->pulse = secondsNow();
+    update();
+}
+void menu(const char* name) {
+    auto table = base + 0x3218D08;
+    auto getter = base + 0x10C58F0;
+    auto dti = base + 0x4F8DC20;
+    auto str = base + 0x3218CE0;
+    set(object, 0, table);
+    set(table, 0x20, getter);
+    set(getter, 0, 0x05058D48u);
+    set(getter, 3, static_cast<int>(dti - getter - 7));
+    set<BYTE>(getter, 7, 0xC3);
+    set(dti, 8, str);
+    strcpy_s(reinterpret_cast<char*>(str), 80, name);
+}
+void resetHunter() {
+    set(q, 0x54, 0);
+    set(q, 0x4C, -1);
+    set(q, 0x12FF0, -1);
+    set(q, 0xAE8C, -1);
+    set(net, 0x53748, Id{});
+    set(net, 0x53758, Id{});
+    set<BYTE>(net, 0x5837A2, 0);
+    set<BYTE>(net, 0x5837C9, 0);
+    set<BYTE>(q, 0xAE3B, 0);
+    approvalState = 2;
+    set(net, 0x53388, -1);
+    set(net, 0x583798, -1);
+    set<BYTE>(net, 0x549D5, 0);
+    onlineQuest = false;
+    allow = acceptJoin = true;
+    menu("uGUIHudItemBase");
+}
+void versionGuards() {
+    base = reinterpret_cast<Address>(image.data());
+    REQUIRE(!compatibleBuild());
+    IMAGE_DOS_HEADER dos{};
+    dos.e_magic = IMAGE_DOS_SIGNATURE;
+    dos.e_lfanew = 0x100;
+    set(base, 0, dos);
+    IMAGE_NT_HEADERS64 pe{};
+    pe.Signature = IMAGE_NT_SIGNATURE;
+    pe.FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+    pe.FileHeader.TimeDateStamp = timeStamp;
+    pe.OptionalHeader.SizeOfImage = imageSize;
+    set(base, dos.e_lfanew, pe);
+    REQUIRE(compatibleBuild());
+    ++pe.FileHeader.TimeDateStamp;
+    set(base, dos.e_lfanew, pe);
+    REQUIRE(!compatibleBuild());
+    for (auto sig : signatures) {
+        std::memcpy(image.data() + sig.offset, sig.bytes.data(), sig.bytes.size());
+    }
+    for (auto site : {std::pair{sosReturn, joinResult}, {chatReturn, sendText}, {keyboardReturn, keyboardScan}}) {
+        REQUIRE(mismatch() == site.first);
+        set<BYTE>(base, site.first - 5, 0xE8);
+        set<std::int32_t>(base, site.first - 4, static_cast<std::int32_t>(site.second - site.first));
+    }
+    REQUIRE(mismatch() == 0);
+    for (auto sig : signatures) {
+        image[sig.offset] ^= 0x25;
+        REQUIRE(mismatch() == sig.offset);
+        image[sig.offset] ^= 0x25;
+    }
+}
+
+void initialize() {
+    base = reinterpret_cast<Address>(image.data());
+    playerObject = base + 0xA000;
+    entry = base + 0xB000;
+    fields = base + 0xC000;
+    definition = base + 0xD000;
+    keyboard = base + 0x10000;
+    object = base + 0x12000;
+    set(base, area, base + 0x40000);
+    set(singleton(area), 0xD328, 306u);
+    set(base, network, net);
+    set(base, quest, q);
+    set(base, gui, manager);
+    set(base, chat, base + 0x8000);
+    set(base, player, playerObject);
+    set(playerObject, 0x50, playerObject);
+    set(manager, 0x13FD0, object);
+    set(manager, 0x268, 1u);
+    set(manager, 0x26C, 1u);
+    set(manager, 0x278, base + 0x9000);
+    set(base, 0x9000, object);
+    set(net, 0x54228, host.hall);
+    set(net, 0x53890, 1u);
+    set(net, 0x538A0, base + 0x9800);
+    set(base, 0x9800, entry);
+    set(entry, 0x10, fields);
+    set(entry, 0x20, sos.room);
+    set(fields, 0x110, sos.number);
+    set(fields, 0x118, Id{1700000100});
+    set(fields, 0x120, sos.started);
+    set(definition, 0x30, sos.number);
+    set<BYTE>(keyboard, 0x39, 27);
+    resetHunter();
+}
+void fixture(unsigned used = 1) {
+    std::array<unsigned char, 255> b{};
+    for (unsigned j = 0; j < used; ++j) {
+        b[1 + 47 * j] = 'A';
+        b[40 + 47 * j] = BYTE(j + 1);
+    }
+    for (int i = 0; i < 4; ++i) b[192 - i] = BYTE(sos.number >> (8 * i));
+    for (int i = 0; i < 8; ++i) b[212 - i] = BYTE(sos.started >> (8 * i));
+    b[204] = 1;
+    b[249] = 4;
+    constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    blob.clear();
+    for (std::size_t i = 0; i < 253; i += 3) {
+        const unsigned triplet = b[i] * 65536 + b[i + 1] * 256 + b[i + 2];
+        for (int shift : {18, 12, 6, 0}) blob += alphabet[(triplet >> shift) & 63];
+    }
+    blob.replace(blob.size() - 2, 2, "==");
+}
+void announce(unsigned used = 1) {
+    ++sos.room;
+    ++sos.started;
+    broadcast = Offer{host.hall, host.owner, sos, secondsNow(), secondsNow()};
+    fixture(used);
+    step();
+}
+void dispatched(unsigned n) {
+    REQUIRE(joins == n);
+    REQUIRE(accepts == n);
+    REQUIRE(roomJoined == sos.room);
+    REQUIRE(requestPending());
+    REQUIRE(cb != nullptr);
+}
+void approvalReceived() {
+    onlineQuest = true;
+    set(net, 0x53748, sos.room);
+    if (cb) cb(who, true, 0);
+    step();
+    set(net, 0x583798, 1);
+    step();
+}
+void observe() {
+    step();
+    REQUIRE(messages.empty());
+    step(2000);
+    REQUIRE(messages.size() == 1 && messages[0].find("/helpxdx off") != std::string::npos);
+    step(2000);
+    REQUIRE(messages.size() == 1);
+    observeSelection(net, 1);
+    step();
+    REQUIRE(!broadcast);
+    observeSelection(net, 0);
+    set(q, 0x54, 1u);
+    set(q, 0x4C, sos.number);
+    set<BYTE>(net, 0x549D5, 1);
+    step();
+    REQUIRE(!broadcast);
+    approvalReceived();
+    REQUIRE(broadcast && broadcast->hunt == sos);
+    command(Command::Off);
+    step();
+    REQUIRE(!broadcast && messages.back().find("/helpxdx on") != std::string::npos);
+    command(Command::On);
+    step();
+    REQUIRE(!broadcast && messages.size() == 3);
+    resetHunter();
+    partyView = member;
+    step();
+}
+void follow() {
+    menu("uGUIKitchen01");
+    REQUIRE(menuState(manager) == Menu::Back);
+    announce();
+    REQUIRE(roomRead == sos.room);
+    step(150);
+    REQUIRE(joins == 0);
+    keyboardUpdated(keyboard);
+    REQUIRE(at<unsigned>(keyboard, 0x178) == (1u << 27));
+    menu("uGUIEquipBox");
+    REQUIRE(menuState(manager) == Menu::Back);
+    step(280);
+    REQUIRE(joins == 0);
+    menu("uGUIHudItemBase");
+    step(150);
+    dispatched(1);
+    const auto before = messages.size();
+    approvalReceived();
+    REQUIRE(messages.size() == before + 1);
+    REQUIRE(messages.back() == "[helpxdx-together] 已跟随所长接取「黑龙」，请自行确认出发。");
+    REQUIRE(!requestPending() && !cb);
+    resetHunter();
+    step();
+    step(1000);
+    REQUIRE(joins == 1);
+    announce(4);
+    step(140);
+    REQUIRE(messages.back().find("人数已满") != std::string::npos);
+    REQUIRE(joins == 1);
+    set(q, 0x54, 1u);
+    set(q, 0x4C, 1234u);
+    announce();
+    step(150);
+    REQUIRE(joins == 1 && currentNumber(q) == 1234);
+    resetHunter();
+    step();
+    REQUIRE(joins == 1);
+    announce();
+    broadcast.reset();
+    step(150);
+    REQUIRE(joins == 1);
+    announce();
+    partyView.owner += 3;
+    step(150);
+    REQUIRE(joins == 1);
+    partyView = member;
+    step();
+    command(Command::Off);
+    step();
+    auto queryCount = requests;
+    announce();
+    step(200);
+    REQUIRE(requests == queryCount && joins == 1);
+    command(Command::On);
+    step();
+    step(200);
+    REQUIRE(joins == 1);
+    allow = false;
+    announce();
+    step(200);
+    REQUIRE(joins == 1 && messages.back().find("参加条件") != std::string::npos);
+    allow = true;
+    announce();
+    acceptJoin = false;
+    step(150);
+    step();
+    REQUIRE(joins == 2 && cancels == 1 && !requestPending());
+    resetHunter();
+    announce();
+    step(150);
+    dispatched(3);
+    cb(who, false, 0);
+    step();
+    REQUIRE(cancels == 2 && !requestPending());
+    resetHunter();
+    announce();
+    step(150);
+    dispatched(4);
+    resetHunter();
+    step();
+    REQUIRE(cancels == 2 && !requestPending());
+    announce();
+    blob[0] = '!';
+    step(4000);
+    REQUIRE(joins == 4);
+    REQUIRE(validators >= 5);
+}
+
+void safeguards() {
+    resetHunter();
+    const auto baseJoins = joins;
+    auto before = messages.size();
+    command(Command::Off);
+    command(Command::Off);
+    command(Command::On);
+    command(Command::On);
+    step();
+    REQUIRE(messages.size() == before + 4);
+    REQUIRE(messages[before] == messages[before+1]);
+    REQUIRE(messages[before+2] == messages[before+3]);
+    for (auto where : {101u, 109u, 417u, 504u, 0u}) {
+        set(singleton(area), 0xD328, where);
+        REQUIRE(!idle(net, q));
+    }
+    for (auto where : {301u, 302u, 303u, 305u, 306u}) {
+        set(singleton(area), 0xD328, where);
+        REQUIRE(idle(net, q));
+    }
+    set(q, 0xAE8C, 40101u);
+    REQUIRE(!idle(net, q));
+    resetHunter();
+    announce();
+    set(q, 0x4C, 56789u);
+    set(q, 0x54, 1u);
+    step(180);
+    REQUIRE(currentNumber(q) == 56789 && joins == baseJoins);
+    resetHunter();
+    step();
+    REQUIRE(joins == baseJoins);
+
+    menu("uGUICommonSaveLoad");
+    announce();
+    step(150);
+    REQUIRE(menuState(manager) == Menu::Wait);
+    menu("uGUIQuestPrepare");
+    step(200);
+    REQUIRE(menuState(manager) == Menu::Wait && joins == baseJoins);
+    menu("uGUIKitchen00");
+    step(220);
+    set<unsigned>(keyboard, 0x178, 0);
+    command(Command::Off);
+    keyboardUpdated(keyboard);
+    REQUIRE(at<unsigned>(keyboard, 0x178) == 0);
+    step();
+    command(Command::On);
+    step();
+    resetHunter();
+    step();
+    REQUIRE(joins == baseJoins);
+
+    freshRoom = false;
+    auto issued = requests;
+    announce();
+    step(930);
+    step(930);
+    step(1600);
+    REQUIRE(joins == baseJoins && requests == issued + 3);
+    REQUIRE(messages.back().find("核实") != std::string::npos);
+    freshRoom = true;
+    announce();
+    canSubscribe = false;
+    step(150);
+    step();
+    REQUIRE(joins == baseJoins && !requestPending() && !cb);
+    canSubscribe = true;
+    announce();
+    step(150);
+    dispatched(baseJoins + 1);
+    before = messages.size();
+    approvalState = 1;
+    approvalReceived();
+    REQUIRE(requestPending() && messages.size() == before);
+    approvalState = 2;
+    step();
+    REQUIRE(!requestPending() && messages.size() == before + 1);
+    REQUIRE(messages.back().find("自行确认出发") != std::string::npos);
+    resetHunter();
+
+    const auto aborted = cancels;
+    announce();
+    step(150);
+    onlineQuest = true;
+    set(net, 0x53748, sos.room + 2);
+    step();
+    REQUIRE(!requestPending() && cancels == aborted);
+    resetHunter();
+    announce();
+    step(150);
+    step(15001);
+    REQUIRE(!requestPending() && cancels == aborted + 1);
+    resetHunter();
+    announce();
+    step(150);
+    fixture(4);
+    cb(who, false, 0);
+    step();
+    REQUIRE(!requestPending() && messages.back().find("人数已满") != std::string::npos);
+    resetHunter();
+}
+
+void moreCategories() {
+    for (auto example : {std::pair{2, 30017u}, {4, 40101u}, {9, 49101u}, {12, 10150u}}) {
+        resetHunter();
+        category = example.first;
+        sos.number = example.second;
+        set(definition, 0x30, category == 2 ? 30000u : sos.number);
+        const auto oldJoins = joins;
+        announce();
+        step(150);
+        dispatched(oldJoins + 1);
+        REQUIRE(currentNumber(q) == sos.number);
+        if (category == 9) REQUIRE(at<BYTE>(q, 0x2A384) == 3);
+        approvalReceived();
+        REQUIRE(!requestPending() && messages.back().find("自行确认出发") != std::string::npos);
+    }
+}
+} // namespace
+
+namespace together {
+bool Steam::connect() noexcept { return true; }
+Seconds Steam::now() const noexcept { return secondsNow(); }
+Party Steam::party(Id hall) const noexcept { REQUIRE(hall == partyView.hall); return partyView; }
+std::optional<Offer> Steam::read(const Party& party) const noexcept {
+    REQUIRE(party == partyView && !party.isHost());
+    return broadcast;
+}
+bool Steam::write(const Party& party, const Wire& wire) const noexcept {
+    REQUIRE(party.isHost());
+    broadcast = decode(wire.data());
+    return true;
+}
+bool Steam::fresh(Id room) const noexcept { return freshRoom && room == roomRead; }
+bool Steam::request(Id room) const noexcept { roomRead = room; ++requests; return true; }
+std::string_view Steam::field(Id room, const char* key) const noexcept {
+    REQUIRE(room == roomRead);
+    return !std::strcmp(key,"BinarySize") ? std::string_view("253") : std::string_view(blob);
+}
+}
+
+namespace together::mhw {
+Ms tickMs() noexcept { return clockMs; }
+void log(const char*, std::uint32_t) noexcept {}
+Address simulatedFunction(Address rva) noexcept {
+#define ROUTE(key, ...) case key: return reinterpret_cast<Address>(+[] __VA_ARGS__)
+    switch (rva) {
+    ROUTE(online, (Address, unsigned i) { return i == 1 ? onlineHall : onlineQuest; });
+    ROUTE(isLeader, (Address, unsigned i) { REQUIRE(i == 1); return partyView.isHost(); });
+    ROUTE(localOwnsQuest, (Address) { return false; });
+    ROUTE(approval, (Address) -> BYTE { return approvalState; });
+    ROUTE(localMessage, (Address, const char* s, float, int, bool) { messages.emplace_back(s); });
+    ROUTE(questName, (Address, unsigned n, int) -> const char* { REQUIRE(n == sos.number); return "黑龙"; });
+    ROUTE(questCategory, (unsigned, bool) { return category; });
+    ROUTE(questRank, (unsigned) -> std::uint16_t { return 10; });
+    ROUTE(getDefinition, (Address, unsigned n) {
+        REQUIRE(n == at<unsigned>(definition, 0x30));
+        return definition;
+    });
+    ROUTE(investigationInit, (Address data) { return data; });
+    ROUTE(investigationFill, (Address ui, int idx, Address data) {
+        REQUIRE(idx == 0 && validationRecord(ui, idx));
+        set(data, 8, sos.number);
+        return true;
+    });
+    ROUTE(investigationId, (unsigned number) { return int(number % 100); });
+    ROUTE(investigationAccept, (Address addr, int id, void* data, bool) {
+        ++accepts;
+        REQUIRE(data && id == 17);
+        set(addr, 0x54, 1u);
+        set(addr, 0x4C, 30000 + id);
+    });
+    ROUTE(expeditionFill, (Address ui, int idx, Address out) {
+        REQUIRE(idx == 0 && validationRecord(ui, idx));
+        set<BYTE>(out, 0xC, 1);
+        return true;
+    });
+    ROUTE(expeditionAssign, (Address dst, Address src) {
+        REQUIRE(dst == q + 0x13150 && at<BYTE>(src, 0xC) == 1);
+    });
+    ROUTE(questMap, (unsigned) { return 101; });
+    ROUTE(specialAccept, (Address addr, unsigned number) {
+        ++accepts;
+        REQUIRE(at<int>(addr, 0x4C) == -1);
+        set(addr, 0x54, 1u);
+        set(addr, 0xAE8C, number);
+    });
+    ROUTE(initRecord, (Address addr) { return addr; });
+    ROUTE(unpackRecord, (Address addr, const QuestRecord* r) {
+        set(addr, 0x110, r->number());
+        set(addr, 0x120, r->start());
+        set<BYTE>(addr, 0x17C, BYTE(r->capacity()));
+    });
+    ROUTE(canJoin, (Address ui, unsigned no, int index, Address def, Address inv, std::uint16_t, int) {
+        ++validators;
+        REQUIRE(no == sos.number && index == 0);
+        REQUIRE((category == 2) == (inv != 0));
+        REQUIRE(def == ((category == 2 || category == 4 || category == 9) ? 0 : definition));
+        REQUIRE(at<Id>(validationRecord(ui, index), 0x120) == sos.started);
+        REQUIRE(validationRecord(ui, 1) == 0);
+        REQUIRE(validationRecord(ui + 1, index) == 0);
+        return allow ? 0 : 0x2c8;
+    });
+    ROUTE(accept, (Address addr, unsigned number, bool) {
+        ++accepts;
+        REQUIRE(!at<int>(addr, 0x54));
+        set(addr, 0x54, 1u);
+        set(addr, 0x4C, number);
+    });
+    ROUTE(onJoined, (Address, void* context, Callback done) {
+        if (!canSubscribe) return false;
+        who = context;
+        cb = done;
+        return true;
+    });
+    ROUTE(removeCallback, (Address, void* context, Callback done) {
+        REQUIRE(cb == done && who == context);
+        cb = nullptr;
+        return true;
+    });
+    ROUTE(markRescue, (Address, bool flag) { set<BYTE>(net, 0x549D5, flag); });
+    ROUTE(joinRoom, (Address, unsigned slot, Id room, bool fromSearch) {
+        REQUIRE(slot == 0 && fromSearch && at<BYTE>(net, 0x549D5) == 1);
+        ++joins;
+        roomJoined = room;
+        set(net, 0x53758, room);
+        return acceptJoin;
+    });
+    ROUTE(afterRequest, (Address) {});
+    ROUTE(abortRequest, (Address) { ++cancels; resetHunter(); });
+    default: std::fprintf(stderr, "Unexpected native call %llx\n", rva); std::exit(1);
+    }
+#undef ROUTE
+}
+}
+
+int main() {
+    versionGuards();
+    initialize();
+    observe();
+    follow();
+    safeguards();
+    moreCategories();
+    std::printf("Passed %u adapter checks, %u eligibility calls\n", checks, validators);
+}

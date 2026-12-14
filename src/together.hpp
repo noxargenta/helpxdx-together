@@ -1,0 +1,117 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+
+namespace together {
+
+using Id = std::uint64_t;
+using Ms = std::uint64_t;
+using Seconds = std::uint32_t;
+
+enum class Command { Other, On, Off };
+Command parseCommand(std::string_view text) noexcept;
+
+struct Party {
+    Id hall{};
+    Id owner{};
+    Id me{};
+    bool valid() const noexcept;
+    bool isHost() const noexcept { return valid() && me == owner; }
+    bool operator==(const Party&) const = default;
+};
+
+struct Hunt {
+    Id room{};
+    Id started{};
+    std::uint32_t number{};
+    bool valid() const noexcept;
+    bool operator==(const Hunt&) const = default;
+};
+
+struct Offer {
+    Id hall{};
+    Id owner{};
+    Hunt hunt{};
+    Seconds issued{};
+    Seconds pulse{};
+    bool valid(const Party& party, Seconds now) const noexcept;
+    bool sameEvent(const Offer& other) const noexcept;
+    bool operator==(const Offer&) const = default;
+};
+
+// Only a member's own Steam lobby metadata can be published. Text never goes to chat.
+inline constexpr char channel[] = "helpxdx.together.v1";
+using Wire = std::array<char, 92>;
+Wire encode(const Offer& offer) noexcept;
+std::optional<Offer> decode(std::string_view value) noexcept;
+
+enum class Notice { None, Boot, On, Off, Busy, Expired, Full, Failed, Joined, Unavailable };
+enum class Action { None, Inspect, CloseMenu, Join };
+enum class Stage { Idle, Inspecting, Submitted };
+enum class Check { Pending, Menu, Ready, Full, Unavailable };
+
+struct Frame {
+    Party party{};
+    Seconds now{};
+    Ms tick{};
+    std::optional<Offer> remote{};
+    bool idle{};
+    Check check{};
+    bool joined{};
+    bool failed{};
+};
+
+struct Step {
+    Action action{};
+    Notice notice{};
+    Hunt hunt{};
+};
+
+class Follower {
+public:
+    bool enabled() const noexcept { return enabled_; }
+    Stage stage() const noexcept { return stage_; }
+    Hunt target() const noexcept { return active_.hunt; }
+    Notice command(Command cmd) noexcept;
+    Step update(const Frame& frame) noexcept;
+    void submitted(bool ok) noexcept;
+private:
+    bool seen(const Hunt& hunt) const noexcept;
+    void consume(const Hunt& hunt) noexcept;
+    Step finish(Notice result) noexcept;
+    bool enabled_ = true;
+    bool reset_ = true;
+    bool rejected_{};
+    Party party_{};
+    Stage stage_{};
+    Offer active_{};
+    Ms since_{};
+    Ms nextClose_{};
+    std::array<Hunt, 64> history_{};
+    unsigned cursor_{};
+};
+
+class Leader {
+public:
+    // Called on the original SOS join path only. Publish after the game confirms membership.
+    void selected(const Party& party, Hunt hunt, Ms tick) noexcept;
+    struct Change {
+        bool send{};
+        Wire value{};
+    };
+    Change update(const Party& party, Seconds now, Ms tick, bool enabled,
+                  bool inTarget, bool cancelled) noexcept;
+    Hunt target() const noexcept { return hunt_; }
+private:
+    Party party_{};
+    Hunt hunt_{};
+    Ms since_{};
+    Seconds issued_{};
+    Seconds lastPulse_{};
+    bool published_{};
+};
+
+} // namespace together
