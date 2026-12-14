@@ -38,6 +38,7 @@ struct Offer {
     Seconds issued{};
     Seconds pulse{};
     bool valid(const Party& party, Seconds now) const noexcept;
+    bool sameTarget(const Offer& other) const noexcept;
     bool sameEvent(const Offer& other) const noexcept;
     bool operator==(const Offer&) const = default;
 };
@@ -68,10 +69,13 @@ struct Frame {
     bool panelMissing{};
 };
 
+enum class OfferDecision { None, PresentOnEntry, AlreadyHandled, Older, Continuous, InProgress, Busy, Reselected };
+
 struct Step {
     Action action{};
     Notice notice{};
     Hunt hunt{};
+    OfferDecision decision{};
 };
 
 class Follower {
@@ -84,8 +88,8 @@ public:
     Step update(const Frame& frame) noexcept;
     void submitted(bool ok) noexcept;
 private:
-    bool seen(const Hunt& hunt) const noexcept;
-    void consume(const Hunt& hunt) noexcept;
+    Offer* previous(const Offer& offer) noexcept;
+    void consume(const Offer& offer) noexcept;
     Step finish(Notice result) noexcept;
     bool enabled_ = true;
     bool reset_ = true;
@@ -95,7 +99,9 @@ private:
     Offer active_{};
     Ms since_{};
     Ms nextClose_{};
-    std::array<Hunt, 64> history_{};
+    Offer visible_{};
+    Seconds latestIssued_{};
+    std::array<Offer, 64> history_{};
     unsigned cursor_{};
 };
 
@@ -108,15 +114,19 @@ public:
         Wire value{};
     };
     Change update(const Party& party, Seconds now, Ms tick, bool enabled,
-                  bool inTarget, bool cancelled) noexcept;
-    Hunt target() const noexcept { return hunt_; }
+                  bool inTarget, bool cancelled, Id verifiedStart = 0) noexcept;
+    bool publishing() const noexcept { return issued_ != 0; }
+    Hunt target() const noexcept { return publishing() ? published_ : selection_; }
+    bool matchesSelection(Hunt hunt) const noexcept {
+        return hunt == selection_ || (publishing() && hunt == published_);
+    }
 private:
     Party party_{};
-    Hunt hunt_{};
+    Hunt selection_{};
+    Hunt published_{};
     Ms since_{};
     Seconds issued_{};
     Seconds lastPulse_{};
-    bool published_{};
 };
 
 } // namespace together

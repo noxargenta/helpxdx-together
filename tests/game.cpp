@@ -1242,6 +1242,8 @@ Address idlePair() {
 #include "gui_checks.hpp"
 #include "finish_checks.hpp"
 #include "standby_guards.hpp"
+#include "repeat_hunts.hpp"
+#include "host_identity.hpp"
 
 void idlePrepare() {
     sos.number = 66845;
@@ -1610,7 +1612,7 @@ void roomIdentity() {
         for (const auto& line : diagnostics) n += line.find(token) != std::string::npos;
         return n;
     };
-    // Host cache changes cannot replace the identity captured from the selected row.
+    // Cache changes after publication cannot replace the frozen broadcast.
     step();
     observeSelection(net, 0);
     set(q, 0x54, 1u);
@@ -1870,6 +1872,8 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "menu-identity") == 0) { menuIdentity(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "prepare-transitions") == 0) { prepareTransitions(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "room-identity") == 0) { roomIdentity(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "host-identity") == 0) { hostIdentity(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "repeat-hunts") == 0) { repeatHunts(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "changing-state") == 0) { changingState(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "transient") == 0) { transientChecks(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "multi-window") == 0) { multiWindow(); return 0; }

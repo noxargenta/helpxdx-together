@@ -235,8 +235,20 @@ void roomSnapshot(const char* role, Hunt target, const std::optional<QuestRecord
 
 void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancelled) {
     const auto hunt = leader.target();
-    const auto change = leader.update(party, now, tick, follower.enabled(), joined, cancelled);
     if (!hunt.valid()) return;
+    // standby() has confirmed the selected quest number and exact room. Read
+    // that room only, without starting a Steam query or delaying the broadcast.
+    std::optional<QuestRecord> firstRoom;
+    Id verifiedStart{};
+    if (joined && !cancelled && !leader.publishing() && party.isHost() && follower.enabled() && now) {
+        firstRoom = readTarget(hunt.room);
+        if (firstRoom) {
+            const Hunt joinedHunt{hunt.room, firstRoom->start(), hunt.number};
+            const auto match = firstRoom->verify(joinedHunt);
+            if (match == Check::Ready || match == Check::Full) verifiedStart = joinedHunt.started;
+        }
+    }
+    const auto change = leader.update(party, now, tick, follower.enabled(), joined, cancelled, verifiedStart);
     const auto elapsed = static_cast<unsigned long long>(tick - selectedAt);
     if (!leader.target().valid()) {
         const char* reason = !follower.enabled() ? "disabled" : !party.isHost() ? "hall_changed" :
@@ -251,18 +263,27 @@ void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancell
         }
         return;
     }
+    const auto outgoing = leader.publishing() ? leader.target() : hunt;
+    const auto offer = decode(change.value.data());
+    if (offer && offer->pulse == offer->issued) {
+        const char* source = !firstRoom ? "list_missing_cache" : !verifiedStart ? "list_invalid_cache" :
+            hunt == outgoing ? "room_match" : "room_corrected";
+        logHunt(outgoing, "host identity source=%s listed_sos=%08X event=%08X",
+                source, huntLabel(hunt), eventLabel(*offer));
+        roomSnapshot("host", hunt, firstRoom);
+    }
     if (!steam.write(party, change.value)) {
-        logHunt(hunt, "member data unavailable elapsed_ms=%llu", elapsed);
+        logHunt(outgoing, "member data unavailable elapsed_ms=%llu", elapsed);
     } else if (!change.value[0]) {
         logHunt(hunt, "host cleared SOS");
-    } else if (auto offer = decode(change.value.data())) {
+    } else if (offer) {
         const auto age = offer->pulse - offer->issued;
         if (age == 0)
-            logHunt(hunt, "host published SOS selection_to_publish_ms=%llu", elapsed);
-        else if (age % 5 == 0)
-            logHunt(hunt, "host heartbeat age_s=%u", age);
-        // Read the joined room's cache only. Never replace the selected SOS with its contents.
-        if (age % 5 == 0) roomSnapshot("host", hunt, readTarget(hunt.room));
+            logHunt(outgoing, "host published SOS selection_to_publish_ms=%llu event=%08X", elapsed, eventLabel(*offer));
+        else if (age % 5 == 0) {
+            logHunt(outgoing, "host heartbeat age_s=%u event=%08X", age, eventLabel(*offer));
+            roomSnapshot("host", outgoing, readTarget(outgoing.room));
+        }
     }
 }
 
@@ -590,9 +611,9 @@ void update() {
             message(notice);
             log(follower.enabled() ? "enabled" : "disabled locally");
         } else if (follower.enabled() && party.isHost() && event.hall == party.hall) {
-            if (leader.target().valid() && leader.target() != event.hunt)
+            const bool repeat = leader.matchesSelection(event.hunt);
+            if (leader.target().valid() && !repeat)
                 publish(party, now, tick, false, true);
-            const bool repeat = leader.target() == event.hunt;
             leader.selected(party, event.hunt, tick);
             if (!repeat) selectedAt = hostLastReport = tick;
             logHunt(event.hunt, "host selected SOS repeat=%d", repeat);
@@ -628,9 +649,9 @@ void update() {
     const bool newOffer = frame.remote && (!lastOffer || !frame.remote->sameEvent(*lastOffer));
     if (newOffer) {
         const auto& o = *frame.remote;
-        logHunt(o.hunt, "follower received SOS valid=%d idle=%d age_s=%lld heartbeat_age_s=%lld",
+        logHunt(o.hunt, "follower received SOS valid=%d idle=%d age_s=%lld heartbeat_age_s=%lld event=%08X",
                 o.valid(party, now), frame.idle, static_cast<long long>(now) - o.issued,
-                static_cast<long long>(now) - o.pulse);
+                static_cast<long long>(now) - o.pulse, eventLabel(o));
     }
     if (lastOffer && !frame.remote) logHunt(lastOffer->hunt, "leader offer no longer visible");
     lastOffer = frame.remote;
@@ -684,10 +705,10 @@ void update() {
     const auto step = follower.update(frame);
     if (priorStage != Stage::Idle && follower.stage() == Stage::Idle && step.notice == Notice::None)
         logHunt(target, "tracking stopped - hall or role changed submitted=%d", priorStage == Stage::Submitted);
-    if (newOffer && step.action == Action::None && step.notice == Notice::None &&
-        frame.remote->valid(party, now) && target != frame.remote->hunt)
-        logHunt(frame.remote->hunt, "offer skipped reason=%s", priorStage == Stage::Idle ?
-                "existing_or_already_seen" : "another_follow_in_progress");
+    if (newOffer) {
+        if (const auto reason = skipName(step.decision))
+            logHunt(frame.remote->hunt, "offer skipped reason=%s event=%08X", reason, eventLabel(*frame.remote));
+    }
     if (inspecting && follower.stage() == Stage::Inspecting && tick - lookup.lastProgress >= 2000) {
         lookup.lastProgress = tick;
         logHunt(target, "SOS waiting elapsed_ms=%llu queries=%u back_requests=%u back_pulses=%u last=%s",
@@ -702,7 +723,7 @@ void update() {
     // Do not use the first frame of a new offer to establish the baseline.
     if (frame.idle && !inspecting && follower.stage() == Stage::Idle)
         observeMenus(party, hunter, tick);
-    if (follower.stage() != Stage::Inspecting) cancelBack();
+    if (follower.stage() != Stage::Inspecting || step.decision == OfferDecision::Older) cancelBack();
     if (inspecting && follower.stage() != Stage::Inspecting) {
         logHunt(target,
             "SOS inspection finished - elapsed_ms=%llu queries=%u back_requests=%u back_pulses=%u resumes=%u save_changed=%d prepare_changed=%d",
@@ -738,6 +759,8 @@ void update() {
     }
     switch (step.action) {
     case Action::Inspect:
+        if (step.decision == OfferDecision::Reselected)
+            logHunt(step.hunt, "offer accepted reason=reselected event=%08X", eventLabel(*frame.remote));
         lookup = {};
         lookup.hunt = step.hunt;
         lookup.resident = residentBeforeOffer();

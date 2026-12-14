@@ -135,6 +135,101 @@ void follower() {
     CHECK(t.next().notice == Notice::None);
 }
 
+void repeatedOffers() {
+    Team t;
+    t.inspect();
+    t.f.check = Check::Ready;
+    CHECK(t.next().action == Action::Join);
+    t.follow.submitted(true);
+    t.f.joined = true;
+    CHECK(t.next().notice == Notice::Joined);
+    t.f.joined = false;
+    t.f.remote->pulse = t.f.now = 101;
+    CHECK(t.next().decision == OfferDecision::AlreadyHandled);
+    // A missing frame doesn't make a copy of the old event new.
+    t.f.remote.reset();
+    CHECK(t.next().action == Action::None);
+    t.f.remote = event;
+    CHECK(t.next().decision == OfferDecision::AlreadyHandled);
+    // A re-stamped, continuously visible event must stay blocked across frames.
+    t.f.remote->pulse = t.f.remote->issued = t.f.now = 102;
+    CHECK(t.next().decision == OfferDecision::Continuous);
+    CHECK(t.next().decision == OfferDecision::AlreadyHandled);
+    t.f.remote.reset();
+    t.next();
+    t.f.remote = event;
+    t.f.remote->pulse = t.f.remote->issued = t.f.now = 105;
+    auto retry = t.next();
+    CHECK(retry.action == Action::Inspect && retry.decision == OfferDecision::Reselected);
+    t.f.check = Check::Full;
+    CHECK(t.next().notice == Notice::Full);
+    t.f.remote->issued = 103;
+    CHECK(t.f.remote->valid(member, 105));
+    CHECK(t.next().decision == OfferDecision::Older);
+    t.f.remote.reset();
+    t.next();
+    t.f.remote = event;
+    t.f.remote->pulse = 105;
+    CHECK(t.next().decision == OfferDecision::Older);
+    t.f.remote->pulse = t.f.remote->issued = t.f.now = 121;
+    CHECK(t.next().decision == OfferDecision::Reselected);
+    t.f.check = Check::Ready;
+    CHECK(t.next().action == Action::Join);
+    t.follow.submitted(true);
+    // A second offer received while the first is committed can't be queued.
+    t.f.remote->hunt.room++;
+    t.f.remote->pulse = t.f.remote->issued = t.f.now = 122;
+    CHECK(t.next().decision == OfferDecision::InProgress);
+    t.f.failed = true;
+    CHECK(t.next().notice == Notice::Failed);
+    t.f.failed = false;
+    CHECK(t.next().decision == OfferDecision::AlreadyHandled);
+
+    Team busy;
+    busy.f.idle = false;
+    CHECK(busy.next().notice == Notice::Busy);
+    busy.f.idle = true;
+    CHECK(busy.next().decision == OfferDecision::AlreadyHandled);
+    busy.f.remote->issued = busy.f.remote->pulse = busy.f.now = 115;
+    CHECK(busy.next().decision == OfferDecision::Reselected);
+    CHECK(busy.follow.command(Command::Off) == Notice::Off);
+    CHECK(busy.follow.command(Command::On) == Notice::On);
+    busy.f.remote->issued = busy.f.remote->pulse = busy.f.now = 117;
+    CHECK(busy.next().decision == OfferDecision::PresentOnEntry);
+    CHECK(busy.next().decision == OfferDecision::AlreadyHandled);
+    busy.f.party.owner += 2;
+    busy.f.remote->owner = busy.f.party.owner;
+    CHECK(busy.next().decision == OfferDecision::PresentOnEntry);
+    CHECK(busy.next().decision == OfferDecision::AlreadyHandled);
+
+    Team replacement;
+    replacement.inspect();
+    replacement.f.remote->hunt.room++;
+    replacement.f.remote->issued = replacement.f.remote->pulse = replacement.f.now = 101;
+    replacement.f.idle = false;
+    CHECK(replacement.next().decision == OfferDecision::Busy);
+    replacement.f.idle = true;
+    CHECK(replacement.next().decision == OfferDecision::AlreadyHandled);
+
+    Team delayed;
+    delayed.f.remote->issued = delayed.f.remote->pulse = delayed.f.now = 103;
+    const auto latest = delayed.f.remote;
+    delayed.inspect();
+    delayed.f.remote = event;
+    delayed.f.remote->hunt.room++;
+    delayed.f.check = Check::Ready;
+    CHECK(delayed.next().decision == OfferDecision::Older);
+    CHECK(delayed.follow.stage() == Stage::Inspecting && delayed.follow.target() == sos);
+    delayed.f.remote = latest;
+    CHECK(delayed.next().action == Action::Join);
+    delayed.follow.submitted(true);
+    delayed.f.joined = true;
+    CHECK(delayed.next().notice == Notice::Joined);
+    delayed.f.remote = event;
+    delayed.f.remote->hunt.room += 2;
+    CHECK(delayed.next().decision == OfferDecision::Older);
+}
+
 void edgeCases() {
     Team temporary;
     temporary.f.idle = false;
@@ -332,6 +427,7 @@ int main() {
     codec();
     leader();
     follower();
+    repeatedOffers();
     edgeCases();
     group();
     records();

@@ -18,6 +18,26 @@ inline unsigned huntLabel(Hunt hunt) noexcept {
     return hash;
 }
 
+// Offers for a reselected hunt share the SOS label but have different issue times.
+inline unsigned eventLabel(const Offer& offer) noexcept {
+    auto hash = huntLabel(offer.hunt);
+    for (int i = 0; i < 4; ++i)
+        hash = (hash ^ static_cast<unsigned char>(offer.issued >> (8 * i))) * 16777619u;
+    return hash;
+}
+
+inline const char* skipName(OfferDecision decision) noexcept {
+    switch (decision) {
+    case OfferDecision::PresentOnEntry: return "present_on_entry_or_enable";
+    case OfferDecision::AlreadyHandled: return "already_handled";
+    case OfferDecision::Older: return "older_broadcast";
+    case OfferDecision::Continuous: return "continuous_broadcast";
+    case OfferDecision::InProgress: return "another_follow_in_progress";
+    case OfferDecision::Busy: return "busy_during_replacement";
+    default: return nullptr;
+    }
+}
+
 inline void logHunt(Hunt hunt, const char* format, ...) noexcept {
     char line[512]{};
     const int prefix = hunt.valid() ?
