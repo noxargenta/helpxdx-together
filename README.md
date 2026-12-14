@@ -23,7 +23,7 @@
   <img src="docs/images/standby.png" alt="原版任务名单中一人正在任务中，两人准备中，任务参加成员共三人">
 </p>
 
-<p align="center"><sub>实机画面 · 一人已在任务中，两名队友正在据点待命。</sub></p>
+<p align="center"><sub>实机画面 · 路人已在任务中，队长NOXARGENTA和队友正在据点待命。</sub></p>
 
 ## <img src="docs/icons/install.svg" width="28" height="24" align="top" alt="">安装
 
