@@ -26,6 +26,142 @@ struct Selection {
 };
 Selection row;
 
+struct Edges {
+    unsigned depart{}, cancel{}, select{};
+    bool operator==(const Edges&) const = default;
+};
+Edges events() { return {departureEvents.load(), cancelEvents.load(), manualSelections.load()}; }
+
+struct State {
+    QuestUi ui{};
+    Edges edges{};
+    int questState{}, netState{}, phase{}, approvalState{-1}, selection{-1}, substep{-1};
+    unsigned selectionFlags{}, selectedQuest{}, category{}, joinKind{}, campSelected{};
+    unsigned zone{}, mode{}, kind{}, page{}, mask{}, special{}, handled{}, request{}, rescue{}, flag{};
+    bool room{}, same{}, number{}, selected{}, screen{}, callback{};
+    bool operator==(const State&) const = default;
+};
+
+State inspectState(Hunt hunt, Address net, Address q) {
+    State s{};
+    s.edges = events();
+    s.ui = observeQuestUi(singleton(gui));
+    if (const auto a = singleton(area)) s.zone = at<unsigned>(a, 0xD328);
+    if (q) {
+        s.questState = at<int>(q, 0x54);
+        s.number = hunt.valid() && currentNumber(q) == hunt.number;
+        s.selected = at<int>(q, 0x12FF0) != -1;
+        s.special = at<unsigned>(q, 0x131FC);
+        s.flag = at<Byte>(q, 0xAE3B);
+    }
+    if (net) {
+        s.room = inSession(net, 0);
+        s.same = hunt.valid() && s.room && at<Id>(net, 0x53748) == hunt.room;
+        s.netState = at<int>(net, 0x53388);
+        s.phase = at<int>(net, 0x583798);
+        s.handled = at<Byte>(net, 0x5837C9);
+        s.request = at<Byte>(net, 0x5837A2);
+        s.rescue = at<Byte>(net, 0x549D5);
+        if (s.same && s.number && s.questState == 1 && inTown())
+            s.approvalState = fn<Byte (*)(Address)>(approval)(q);
+    }
+    if (const auto ui = selectionScreen(singleton(gui))) {
+        s.screen = true;
+        s.selection = at<int>(ui, 0x28F0);
+        s.substep = at<int>(ui, 0x366C);
+        s.callback = at<Address>(ui, 0x2980) != 0;
+        s.mode = at<unsigned>(ui, 0x290C);
+        s.kind = at<unsigned>(ui, 0x2918);
+        s.page = at<unsigned>(ui, 0x291C);
+        s.mask = at<unsigned>(ui, 0x2298);
+        s.selectionFlags = at<std::uint16_t>(ui, 0x35A8);
+        s.selectedQuest = at<unsigned>(ui, 0x292C) == hunt.number && hunt.valid();
+        s.category = at<unsigned>(ui, 0x2920);
+        s.joinKind = at<unsigned>(ui, 0x2914);
+        s.campSelected = at<int>(ui, 0x35B0) >= 0;
+    }
+    return s;
+}
+
+void writeState(Hunt hunt, const State& s, const char* origin, Ms elapsed) {
+    const auto& p = s.ui.prepare;
+    const auto& w = s.ui.select;
+    logHunt(hunt, "local state source=%s elapsed_ms=%llu area=%u quest_state=%d number_match=%d row=%d "
+            "quest_room=%d room_match=%d net_state=%d approval=%d phase=%d rescue=%u request=%u queued=%u "
+            "quest_flag=%u special=%u depart_events=%u cancel_events=%u selections=%u",
+            origin, elapsed, s.zone, s.questState, s.number, s.selected, s.room, s.same, s.netState,
+            s.approvalState, s.phase, s.rescue, s.request, s.handled, s.flag, s.special,
+            s.edges.depart, s.edges.cancel, s.edges.select);
+    logHunt(hunt, "quest UI source=%s elapsed_ms=%llu valid=%d prepare=%X/%X/%X prepare_rows=%u instances=%u "
+            "active=%u select=%X/%X/%X select_rows=%u select_instances=%u bound=%d state=%d step=%d "
+            "parent_callback=%d mode=%u kind=%u page=%u mask=%X result_flags=%X selection_match=%u "
+            "category=%u join_kind=%u option_selected=%u",
+            origin, elapsed, s.ui.valid, p.flags, p.param, p.rno, p.rows, p.instances, p.active,
+            w.flags, w.param, w.rno, w.rows, w.instances, s.screen, s.selection, s.substep,
+            s.callback, s.mode, s.kind, s.page, s.mask, s.selectionFlags, s.selectedQuest,
+            s.category, s.joinKind, s.campSelected);
+}
+
+struct Trace {
+    State previous{};
+    Ms last{};
+    void sample(Hunt hunt, const State& s, const char* source, Ms now, Ms start) {
+        const auto age = now - start;
+        const Ms interval = age < 15000 ? 2000 : age < 60000 ? 10000 : 30000;
+        if (last && now - last < interval && (s == previous ||
+            (now - last < 150 && s.edges == previous.edges && s.substep == previous.substep &&
+             s.ui.prepare == previous.ui.prepare))) return;
+        writeState(hunt, s, source, age);
+        last = now;
+        previous = s;
+    }
+};
+
+struct Local {
+    Hunt hunt{};
+    Party party{};
+    Address net{}, q{}, hunter{}, manager{}, screen{};
+    unsigned zone{};
+    int index{}, category{};
+    Resident resident{};
+    Edges edges{};
+    Ms time{}, connected{}, visible{}, lastSample{}, lastWatch{}, cancelAt{}, lastGuard{};
+    unsigned samples{}, calls{};
+    int next{};
+    bool blocked{}, confirmed{}, cancelAllowed{};
+    const char* guard{};
+    Trace trace{};
+} local;
+
+struct HostTrace {
+    Hunt hunt{};
+    Ms began{}, lastCheck{};
+    Trace trace{};
+} hostTrace;
+
+Address hunterNow() {
+    const auto pl = singleton(player);
+    return pl ? at<Address>(pl, 0x50) : 0;
+}
+
+const char* ownerChange(Address net, Address q, Party party) {
+    if (!net || !q || net != local.net || q != local.q || hunterNow() != local.hunter ||
+        singleton(gui) != local.manager) return "context_changed";
+    if (!inTown() || at<unsigned>(singleton(area), 0xD328) != local.zone) return "area_changed";
+    if (!inSession(net, 1) || party != local.party || at<Id>(net, 0x54228) != party.hall)
+        return "hall_changed";
+    const auto edge = events();
+    if (edge.depart != local.edges.depart) return "departure_observed";
+    if (edge.cancel != local.edges.cancel) return "cancellation_observed";
+    if (edge.select != local.edges.select) return "manual_selection";
+    if (at<unsigned>(q, 0x54) != 1) return "quest_state_changed";
+    if (currentNumber(q) != local.hunt.number || at<int>(q, 0x12FF0) != local.index)
+        return "selection_changed";
+    if (local.connected && (!inSession(net, 0) || at<Id>(net, 0x53748) != local.hunt.room))
+        return "room_changed";
+    return nullptr;
+}
+
 struct Pending {
     // One signed value keeps the result and raw callback code consistent.
     // Zero means no callback, the sign is acceptance, magnitude is code + 1.
@@ -225,15 +361,22 @@ bool eligible(Address q, Hunt hunt, const QuestRecord& record) {
     return result;
 }
 
-bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident) {
+bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident, Party party) {
+    const auto manager = singleton(gui);
+    const auto screen = selectionScreen(manager);
     const char* reason = nullptr;
     if (!idle(net, q)) reason = "hunter busy";
     else if (record.verify(hunt) != Check::Ready) reason = "room changed or full";
     else if (!eligible(q, hunt, record)) reason = "eligibility rejected";
     else if (!idle(net, q)) reason = "hunter changed during eligibility check";
     else if (menuState(singleton(gui), nullptr, &resident) != Menu::None) reason = "window changed";
+    else if (!screen || observeQuestUi(manager).select.instances != 1) reason = "selection screen unavailable";
+    else if (at<Address>(screen, 0x2980)) reason = "selection callback occupied";
+    else if (at<int>(screen, 0x28F0) == 11) reason = "original join active";
+    else if (at<unsigned>(q, 0x131FC) == 1) reason = "special save pending";
     if (reason) {
         logHunt(hunt, "native submit stopped - %s", reason);
+        logLocalState(hunt, net, q, "refused", 0);
         return false;
     }
     logHunt(hunt, "native submit checks passed category=%d members=%u capacity=%u",
@@ -249,14 +392,30 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
     pending.q = q;
     pending.hunt = hunt;
     pending.time = tickMs();
+    local = {};
+    local.hunt = hunt;
+    local.net = net;
+    local.q = q;
+    local.party = party;
+    local.manager = manager;
+    local.hunter = hunterNow();
+    local.screen = screen;
+    local.zone = at<unsigned>(singleton(area), 0xD328);
+    local.category = row.category;
+    local.resident = resident;
+    local.edges = events();
+    local.time = pending.time;
+    logLocalState(hunt, net, q, "pre_select", 0);
     logHunt(hunt, "native selecting quest category=%d", row.category);
     if (!selectQuest(q, hunt.number)) {
         logHunt(hunt, "native selection did not enter standby category=%d quest_state=%d number_match=%d",
                 row.category, at<int>(q, 0x54), currentNumber(q) == hunt.number);
         release(net);
+        local = {};
         return false;
     }
 
+    local.index = at<int>(q, 0x12FF0);
     logHunt(hunt, "native selection confirmed - requesting SOS room");
     // Same SOS state and by-ID request as the nonzero room branch at 0x1B032C1.
     set<Byte>(net, 0x5837A2, 1);
@@ -264,6 +423,7 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
     const bool queued = fn<bool (*)(Address, unsigned, Id, bool)>(joinRoom)(net, 0, hunt.room, true);
     if (!queued) {
         release(net);
+        local = {};
         fn<Toggle>(markRescue)(net, false);
         set<Byte>(net, 0x5837A2, 0);
         fn<void (*)(Address)>(abortRequest)(q);
@@ -273,6 +433,7 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
     logHunt(hunt, "native room request returned queued=1");
     set<Byte>(net, 0x5837C9, 1);
     fn<void (*)(Address)>(afterRequest)(q);
+    logLocalState(hunt, net, q, "queued", tickMs() - pending.time);
     logHunt(hunt, "native SOS join queued category=%d elapsed_ms=%llu", row.category,
             static_cast<unsigned long long>(tickMs() - pending.time));
     return true;
@@ -280,62 +441,279 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
 
 bool requestPending() noexcept { return pending.net != 0; }
 
-bool requestFailed(Address net, Address q, Ms now) {
-    if (!pending.net) return false;
-    const auto elapsed = static_cast<unsigned long long>(now - pending.time);
+void logLocalState(Hunt hunt, Address net, Address q, const char* origin, Ms elapsed) {
+    if (std::string_view(origin) == "status") {
+        if (hunt.valid() && hunt == local.hunt) {
+            const auto now = tickMs();
+            elapsed = now - local.time;
+            logHunt(hunt, "status follow network_confirmed=%d panel_confirmed=%d calls=%u next=%d "
+                    "guard=%s cancel_pending=%d elapsed_ms=%llu", local.connected != 0, local.confirmed,
+                    local.calls, local.next, local.guard ? local.guard : "none", local.cancelAt != 0, elapsed);
+        } else if (hunt.valid() && hunt == hostTrace.hunt) elapsed = tickMs() - hostTrace.began;
+    }
+    writeState(hunt, inspectState(hunt, net, q), origin, elapsed);
+}
+
+void observeHost(Hunt hunt, Address net, Address q, Ms now) {
+    if (hunt.valid() && hostTrace.hunt != hunt)
+        hostTrace = {hunt, now};
+    if (!hostTrace.hunt.valid() || now - hostTrace.lastCheck < 100) return;
+    hostTrace.lastCheck = now;
+    const auto current = hostTrace.hunt;
+    const auto state = inspectState(current, net, q);
+    hostTrace.trace.sample(current, state, "leader", now, hostTrace.began);
+    if (state.questState != 1 || !state.number || !inTown() || !inSession(net, 1) ||
+        (!hunt.valid() && !state.same) || now - hostTrace.began >= 300000) {
+        logHunt(current, "host local observation ended elapsed_ms=%llu", now - hostTrace.began);
+        hostTrace = {};
+    }
+}
+
+Hunt followHunt() noexcept { return local.hunt.valid() ? local.hunt : hostTrace.hunt; }
+
+void stopTracking(Address net) {
+    if (pending.net) release(net);
+    local = {};
+    hostTrace = {};
+}
+
+namespace {
+constexpr Ms panelTimeout = 10000;
+constexpr Ms watchLimit = 300000;
+
+// Enter the original post-approval routine on the registered quest selection
+// instance. Its branch 2 distinguishes posted investigations from SOS. Bind
+// only scalar selection inputs for this synchronous call. No list, UI flags,
+// parent callbacks, persistent object pointers or save fields are fabricated.
+int advanceOriginal(Address ui, int phase) {
+    constexpr unsigned offsets[]{0x290C, 0x2914, 0x2918, 0x291C, 0x2920, 0x292C, 0x366C};
+    const unsigned args[]{0, 1, 1, 2, static_cast<unsigned>(local.category), local.hunt.number,
+                          static_cast<unsigned>(phase)};
+    unsigned saved[std::size(offsets)]{};
+    for (unsigned i = 0; i < std::size(offsets); ++i)
+        saved[i] = at<unsigned>(ui, offsets[i]);
+    int result = -1;
+    __try {
+        for (unsigned i = 0; i < std::size(offsets); ++i)
+            set(ui, offsets[i], args[i]);
+        fn<void (*)(Address)>(finishSelection)(ui);
+        result = at<int>(ui, 0x366C);
+    } __finally {
+        if (at<Address>(ui) == base + questSelectTable) {
+            for (unsigned i = 0; i < std::size(offsets); ++i) {
+                if (offsets[i] == 0x366C || at<unsigned>(ui, offsets[i]) == args[i])
+                    set(ui, offsets[i], saved[i]);
+            }
+        }
+    }
+    return result;
+}
+
+const char* verifyUi(const State& state) {
+    if (!state.ui.valid || state.ui.prepare.instances != 1 ||
+        state.ui.prepare.flags != 0xB || state.ui.prepare.param != 8 || state.ui.prepare.rno)
+        return "prepare_not_idle";
+    if (!state.screen || state.ui.select.instances != 1 ||
+        selectionScreen(local.manager) != local.screen) return "screen_changed";
+    if (state.callback || state.selection == 11) return "original_flow_active";
+    if (state.special == 1) return "special_save_pending";
+    const auto& select = state.ui.select;
+    if ((select.flags != 0xB && select.flags != 9) || select.param != 8 || select.rno)
+        return "select_not_idle";
+    MenuDetail block{};
+    if (menuState(local.manager, &block, &local.resident, local.screen) != Menu::None)
+        return block.name == "save metadata changed" ? "save_changed" : "menu_or_save";
+    return nullptr;
+}
+
+bool panelReady(Ms now, const State& state) {
+    if (state.ui.prepareActive() && state.same && state.rescue && state.approvalState == 2 && state.phase == 1) {
+        if (!local.visible || now - local.lastSample > 500) {
+            local.visible = now;
+            local.samples = 0;
+        }
+        local.lastSample = now;
+        if (++local.samples >= 3 && now - local.visible >= 300) {
+            local.confirmed = true;
+            logHunt(local.hunt, "native standby confirmed room_match=1 approval=2 phase=1 "
+                    "panel_stable_ms=%llu samples=%u calls=%u elapsed_ms=%llu",
+                    now - local.visible, local.samples, local.calls, now - local.time);
+            return true;
+        }
+    } else {
+        local.visible = 0;
+        local.samples = 0;
+    }
+    return false;
+}
+
+JoinProgress preparePanel(Address net, Address q, Ms now, const State& state) {
+    if (!local.connected) {
+        local.connected = now;
+        logHunt(local.hunt, "native room confirmed approval=2 phase=1 callback=%d elapsed_ms=%llu waiting_for_panel=1",
+                pending.outcome.load() > 0, now - local.time);
+    }
+    const auto age = now - local.connected;
+    if (panelReady(now, state)) {
+        release(net);
+        return JoinProgress::Ready;
+    }
+    if (age >= panelTimeout) {
+        logHunt(local.hunt, "native standby not confirmed wait_ms=%llu calls=%u next=%d guard=%s rollback=0",
+                age, local.calls, local.next, local.guard ? local.guard : "none");
+        logLocalState(local.hunt, net, q, "panel_timeout", now - local.time);
+        logMenuSnapshot(local.hunt, local.manager);
+        release(net);
+        return JoinProgress::Unconfirmed;
+    }
+    // Allow the game first chance. A single native transition per update,
+    // at most once per known stage. An unknown or stalled step is never retried.
+    if (local.blocked || local.next == 5 || age < 300 || local.visible) return JoinProgress::Panel;
+    const char* guard = pending.outcome.load() <= 0 ? "no_accept_callback" : verifyUi(state);
+    if (guard) {
+        if (!local.guard || (std::string_view(local.guard) != guard && now - local.lastGuard >= 500)) {
+            logHunt(local.hunt, "native finish held reason=%s wait_ms=%llu", guard, age);
+            local.lastGuard = now;
+        }
+        local.guard = guard;
+        return JoinProgress::Panel;
+    }
+    if (!standby(net, q, local.hunt) || local.edges != events()) return JoinProgress::Panel;
+    local.guard = nullptr;
+    const int before = local.next;
+    const int expected = before == 0 ? 2 : before == 2 ? 4 : 5;
+    ++local.calls;
+    logHunt(local.hunt, "native finish begin call=%u step=%d wait_ms=%llu", local.calls, before, age);
+    local.next = advanceOriginal(local.screen, before);
+    local.blocked = local.next != expected;
+    logHunt(local.hunt, "native finish returned step=%d next=%d expected=%d stop=%d",
+            before, local.next, expected, local.blocked);
+    if (local.next == 5 || local.blocked) logLocalState(local.hunt, net, q, "finish_return", now - local.time);
+    return JoinProgress::Panel;
+}
+} // namespace
+
+JoinProgress pollJoin(Address net, Address q, Ms now, Party party) {
+    if (!pending.net) return JoinProgress::None;
+    const auto elapsed = now - pending.time;
     reportCallback(now);
-    const char* reason = nullptr;
-    if (pending.net != net || pending.q != q) reason = "manager changed";
-    else if (!inSession(net, 1)) reason = "hall lost";
-    else if (at<unsigned>(q, 0x54) != 1) reason = "quest selection cleared";
-    else if (currentNumber(q) != pending.hunt.number) reason = "different quest";
-    if (reason) {
+    const auto fail = [&] {
+        release(net);
+        local = {};
+        return JoinProgress::Failed;
+    };
+    if (const auto reason = ownerChange(net, q, party)) {
         logHunt(pending.hunt, "native join stopped - %s elapsed_ms=%llu", reason, elapsed);
-        release(net);
-        return true;
+        logLocalState(local.hunt, net, q, "interrupted", elapsed);
+        return fail();
     }
-    if (standby(net, q, pending.hunt)) {
-        logHunt(pending.hunt, "native standby confirmed room_match=1 approval=2 phase=1 elapsed_ms=%llu", elapsed);
-        release(net);
-        return false;
-    }
-    const bool inQuestRoom = inSession(net, 0);
-    const bool sameRoom = inQuestRoom && at<Id>(net, 0x53748) == pending.hunt.room;
-    if (inQuestRoom && !sameRoom) {
+    const auto s = inspectState(local.hunt, net, q);
+    local.trace.sample(local.hunt, s, "follower", now, local.time);
+    if (s.room && !s.same) {
         logHunt(pending.hunt, "native join stopped - different room elapsed_ms=%llu", elapsed);
-        release(net);
-        return true;
+        return fail();
     }
-    const int status = sameRoom ? fn<Byte (*)(Address)>(approval)(q) : -1;
-    const int phase = status > 0 ? at<int>(net, 0x583798) : -1;
-    const bool denied = sameRoom && (status == 0 ||
+    if (s.same && s.rescue && s.approvalState == 2 && s.phase == 1 && pending.outcome.load() >= 0) {
+        local.cancelAllowed = pending.outcome.load() > 0;
+        return preparePanel(net, q, now, s);
+    }
+    if (local.connected) {
+        // Never drive the completion routine again if approval or SOS identity regresses.
+        logHunt(local.hunt, "native join stopped - approval changed rollback=0 elapsed_ms=%llu", elapsed);
+        return fail();
+    }
+    const auto status = s.approvalState;
+    const auto phase = status > 0 ? s.phase : -1;
+    const bool denied = s.same && (status == 0 ||
         (phase == 0 && !fn<bool (*)(Address)>(localOwnsQuest)(net)));
-    if (denied || (pending.outcome.load() < 0 && !inQuestRoom)) {
-        logHunt(pending.hunt, "native SOS join rejected reason=%s approval=%d phase=%d elapsed_ms=%llu",
-                denied ? "approval" : "callback", status, phase, elapsed);
-        release(net);
-        fn<void (*)(Address)>(abortRequest)(q);
-        return true;
+    if (denied || (pending.outcome.load() < 0 && !s.room)) {
+        const bool owned = s.rescue && (s.same || at<Id>(net, 0x53758) == local.hunt.room);
+        logHunt(pending.hunt, "native SOS join rejected reason=%s approval=%d phase=%d elapsed_ms=%llu rollback=%d",
+                denied ? "approval" : "callback", status, phase, elapsed, owned);
+        fail();
+        if (owned) fn<void (*)(Address)>(abortRequest)(q);
+        return JoinProgress::Failed;
     }
-    if (now - pending.time >= 15000) {
-        // Only roll back a finished, disconnected request we can still identify.
-        // A live approval or another quest is left entirely under game control.
-        const bool abandoned = !inQuestRoom && at<int>(net, 0x53388) == -1 &&
-            at<Id>(net, 0x53758) == pending.hunt.room && at<Byte>(net, 0x549D5) && inTown();
+    if (elapsed >= 15000) {
+        const bool abandoned = !s.room && s.netState == -1 &&
+            at<Id>(net, 0x53758) == local.hunt.room && s.rescue;
         logHunt(pending.hunt, "native SOS status timed out room_match=%d approval=%d phase=%d rollback=%d elapsed_ms=%llu",
-                sameRoom, status, phase, abandoned, elapsed);
-        release(net);
+                s.same, status, phase, abandoned, elapsed);
+        fail();
         if (abandoned) fn<void (*)(Address)>(abortRequest)(q);
-        return true;
+        return JoinProgress::Failed;
     }
     if (status != pending.lastApproval || phase != pending.lastPhase || now - pending.lastReport >= 2000) {
         pending.lastApproval = status;
         pending.lastPhase = phase;
         pending.lastReport = now;
         logHunt(pending.hunt, "native join waiting room_match=%d approval=%d phase=%d elapsed_ms=%llu",
-                sameRoom, status, phase, elapsed);
+                s.same, status, phase, elapsed);
     }
-    return false;
+    return JoinProgress::Waiting;
+}
+
+Notice observeFollow(Address net, Address q, Party party, Ms now) {
+    if (!local.hunt.valid() || pending.net) return Notice::None;
+    const auto age = now - local.time;
+    if (local.cancelAt) {
+        const bool valid = q && net && q == local.q && net == local.net && local.hunter == hunterNow();
+        const bool cleared = valid && !at<int>(q, 0x54) && currentNumber(q) == 0xFFFFFFFFu &&
+                             !inSession(net, 0);
+        if (valid && !cleared && now - local.cancelAt < 5000 && party == local.party &&
+            (currentNumber(q) == local.hunt.number || currentNumber(q) == 0xFFFFFFFFu))
+            return Notice::None;
+        logHunt(local.hunt, "manual cancel finished cleared=%d elapsed_ms=%llu", cleared, now - local.cancelAt);
+        logLocalState(local.hunt, net, q, "cancel_result", age);
+        local = {};
+        return cleared ? Notice::Cancelled : Notice::CancelUnconfirmed;
+    }
+    const auto reason = ownerChange(net, q, party);
+    if (reason || age >= watchLimit) {
+        logHunt(local.hunt, "follow watch ended reason=%s elapsed_ms=%llu",
+                reason ? reason : "watch_limit", age);
+        logLocalState(local.hunt, net, q, "watch_end", age);
+        local = {};
+    } else if (now - local.lastWatch >= (!local.confirmed || age < 30000 ? 150 : 500)) {
+        local.lastWatch = now;
+        const auto s = inspectState(local.hunt, net, q);
+        local.trace.sample(local.hunt, s, local.confirmed ? "post_standby" : "post_timeout", now, local.time);
+        if (!local.confirmed && panelReady(now, s)) {
+            logHunt(local.hunt, "late_panel result=standby elapsed_ms=%llu", age);
+            return Notice::Joined;
+        }
+    }
+    return Notice::None;
+}
+
+bool canOfferCancel() noexcept {
+    return local.hunt.valid() && local.cancelAllowed && !local.confirmed && !local.cancelAt && !pending.net;
+}
+
+Notice cancelFollow(Address net, Address q, Party party, Ms now, Ms issued) {
+    const auto hunt = local.hunt;
+    const char* reason = nullptr;
+    if (!hunt.valid() || !local.connected || !local.cancelAllowed || pending.net) reason = "no_completed_follow";
+    else if (local.confirmed) reason = "use_original_panel";
+    else if (local.cancelAt) reason = "already_requested";
+    else if (issued < local.connected || issued > now || now - issued > 2000) reason = "stale_command";
+    else if (const auto changed = ownerChange(net, q, party)) reason = changed;
+    else if (!standby(net, q, hunt) || fn<bool (*)(Address)>(localOwnsQuest)(net))
+        reason = "no_matching_sos";
+    else if (at<unsigned>(q, 0x131FC) == 1) reason = "special_save_pending";
+    else {
+        const auto state = inspectState(hunt, net, q);
+        if (state.ui.prepareActive()) reason = "use_original_panel";
+        else if (const auto guard = verifyUi(state)) reason = guard;
+    }
+    if (reason) {
+        logHunt(hunt, "manual cancel refused reason=%s", reason);
+        return Notice::CancelRefused;
+    }
+    local.cancelAt = now;
+    logHunt(hunt, "manual cancel requested room_match=1 elapsed_ms=%llu", now - local.time);
+    fn<void (*)(Address)>(abortRequest)(q);
+    return Notice::CancelRequested;
 }
 
 } // namespace together::mhw

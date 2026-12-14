@@ -3,8 +3,10 @@
 #include "record.hpp"
 #include "steam.hpp"
 #include "version.hpp"
+#include <atomic>
 
 namespace together::mhw {
+inline std::atomic<unsigned> departureEvents{}, cancelEvents{}, manualSelections{};
 void log(const char* event, std::uint32_t code = 0) noexcept;
 void fault(std::uint32_t code) noexcept;
 bool running() noexcept;
@@ -24,9 +26,30 @@ bool inTown() noexcept;
 bool idle(Address net, Address q) noexcept;
 bool standby(Address net, Address q, Hunt hunt) noexcept;
 bool eligible(Address q, Hunt hunt, const QuestRecord& record);
-bool requestFailed(Address net, Address q, Ms now);
+enum class JoinProgress { None, Waiting, Panel, Ready, Failed, Unconfirmed };
+JoinProgress pollJoin(Address net, Address q, Ms now, Party party);
+Notice cancelFollow(Address net, Address q, Party party, Ms now, Ms issued);
+Notice observeFollow(Address net, Address q, Party party, Ms now);
+void stopTracking(Address net);
+Hunt followHunt() noexcept;
+bool canOfferCancel() noexcept;
+void logLocalState(Hunt hunt, Address net, Address q, const char* origin, Ms elapsed);
+void observeHost(Hunt hunt, Address net, Address q, Ms now);
 bool requestPending() noexcept;
 enum class Menu { None, Back, Wait };
+// Main-thread snapshot. Only values leave the scan, never GUI pointers.
+struct QuestUi {
+    struct Window {
+        unsigned rows, instances, flags, param, rno, active;
+        bool operator==(const Window&) const = default;
+    };
+    bool valid;
+    Window prepare, select;
+    constexpr bool prepareActive() const noexcept { return valid && prepare.active != 0; }
+    bool operator==(const QuestUi&) const = default;
+};
+QuestUi observeQuestUi(Address manager) noexcept;
+Address selectionScreen(Address manager) noexcept;
 struct MenuDetail {
     std::string_view name{};
     unsigned flags{};
@@ -63,8 +86,9 @@ Resident residentBeforeOffer() noexcept;
 const char* observationReason() noexcept;
 void logObservation(Hunt hunt, Ms now, bool accepted) noexcept;
 void logMenuSnapshot(Hunt hunt, Address manager) noexcept;
-bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident);
-Menu menuState(Address manager, MenuDetail* detail = nullptr, const Resident* resident = nullptr);
+bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident, Party party);
+Menu menuState(Address manager, MenuDetail* detail = nullptr, const Resident* resident = nullptr,
+               Address joinedScreen = 0);
 void requestBack(const Resident& resident, const MenuDetail& target) noexcept;
 void cancelBack() noexcept;
 unsigned backPulseCount() noexcept;

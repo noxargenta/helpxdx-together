@@ -46,6 +46,13 @@ inline constexpr Address isLeader = 0x1B02960;
 inline constexpr Address onJoined = 0x1AFB9B0;
 inline constexpr Address removeCallback = 0x1B0CE70;
 inline constexpr Address localOwnsQuest = 0x1B02080;
+inline constexpr Address questSelectTable = 0x3225808;
+inline constexpr Address finishSelection = 0x114E460;
+inline constexpr Address finishReturn = 0x114E3EC;
+inline constexpr Address prepareReturn = 0x114E5CD;
+inline constexpr Address finishPanel = 0x114FA30;
+inline constexpr Address panelReturn = 0x114E573;
+inline constexpr Address panelDispatch = 0x1140050;
 
 inline constexpr Address questRank = 0xF2B940;
 inline constexpr Address investigationInit = 0x1140790;
@@ -95,6 +102,7 @@ inline constexpr Signature signatures[] = {
     {accept, "\x40\x53\x57\x41\x57\x48\x83\xec\x50\x48\x8b\xd9"sv},
     {markRescue, "\x88\x91\xd5\x49\x05\x00\x84\xd2\x75\x06\x88\x91"sv},
     {afterRequest, "\x40\x53\x48\x83\xec\x20\x80\xb9\x3b\xae\x00\x00"sv},
+    {finishSelection, "\x40\x53\x56\x57\x48\x83\xec\x70\x8b\x81\x6c\x36\x00\x00"sv},
     {approval, "\x40\x53\x48\x83\xec\x20\x80\xb9\x3b\xae\x00\x00"sv},
     {abortRequest, "\x40\x53\x48\x83\xec\x70\x83\xb9\xf0\x2f\x01\x00"sv},
     {isLeader, "\x81\xfa\x80\x00\x00\x00\x75\x06\x8b\x91\xbc\x49"sv},
@@ -202,6 +210,9 @@ inline Address mismatch(CategoryStatus category = CategoryStatus::Original,
     };
     if (!calls(sosReturn, joinResult)) return sosReturn;
     if (!calls(chatReturn, sendText)) return chatReturn;
+    if (!calls(finishReturn, finishSelection)) return finishReturn;
+    if (!calls(panelReturn, panelDispatch)) return panelReturn;
+    if (!calls(prepareReturn, finishPanel)) return prepareReturn;
     if (!calls(keyboardReturn, keyboardScan)) {
         if (!available) return keyboardReturn;
         available->keyboard = false;

@@ -11,7 +11,7 @@ using Id = std::uint64_t;
 using Ms = std::uint64_t;
 using Seconds = std::uint32_t;
 
-enum class Command { Other, On, Off, Status };
+enum class Command { Other, On, Off, Status, Cancel };
 Command parseCommand(std::string_view text) noexcept;
 
 struct Party {
@@ -48,7 +48,8 @@ using Wire = std::array<char, 92>;
 Wire encode(const Offer& offer) noexcept;
 std::optional<Offer> decode(std::string_view value) noexcept;
 
-enum class Notice { None, Boot, On, Off, Busy, Expired, Full, Failed, Joined, Unavailable };
+enum class Notice { None, Boot, On, Off, Busy, Expired, Full, Failed, Joined, Unavailable,
+                    PanelMissing, CancelRequested, CancelRefused, Cancelled, CancelUnconfirmed };
 enum class Action { None, Inspect, CloseMenu, Join };
 enum class Stage { Idle, Inspecting, Submitted };
 enum class Check { Pending, Menu, Ready, Full, Unavailable };
@@ -63,6 +64,8 @@ struct Frame {
     bool joined{};
     bool failed{};
     bool transient{};
+    bool waitingPanel{};
+    bool panelMissing{};
 };
 
 struct Step {

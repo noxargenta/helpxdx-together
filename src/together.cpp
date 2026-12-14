@@ -48,6 +48,7 @@ Command parseCommand(std::string_view text) noexcept {
     if (text == "on") return Command::On;
     if (text == "off") return Command::Off;
     if (text == "status") return Command::Status;
+    if (text == "cancel") return Command::Cancel;
     return Command::Other;
 }
 
@@ -143,7 +144,8 @@ Step Follower::update(const Frame& f) noexcept {
     // Once the native request is committed, never issue another join or cancel somebody's quest.
     if (stage_ == Stage::Submitted) {
         if (f.joined) return finish(Notice::Joined);
-        if (rejected_ || f.failed || f.tick - since_ >= joinTimeout)
+        if (f.panelMissing) return finish(Notice::PanelMissing);
+        if (rejected_ || f.failed || (!f.waitingPanel && f.tick - since_ >= joinTimeout))
             return finish(f.check == Check::Full ? Notice::Full : Notice::Failed);
         return {};
     }

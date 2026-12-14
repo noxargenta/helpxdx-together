@@ -128,6 +128,14 @@ void message(Notice n, Hunt hunt = {}) {
     case Notice::Full: body = "跟随失败，救援任务人数已满。"; break;
     case Notice::Unavailable: body = "跟随失败，无法核实救援场次或不满足参加条件。"; break;
     case Notice::Failed: body = "跟随失败，请查看游戏的任务状态。"; break;
+    case Notice::PanelMissing:
+        body = canOfferCancel() ? "已加入救援房，待命面板未确认。如需取消本次跟随，请输入 /helpxdx cancel。" :
+            "待命面板和接取回调未确认，请输入 /helpxdx status 检查。";
+        break;
+    case Notice::CancelRequested: body = "已向游戏请求取消本次跟随，等待确认。"; break;
+    case Notice::Cancelled: body = "本次跟随任务已取消。"; break;
+    case Notice::CancelUnconfirmed: body = "未确认任务已取消，请查看任务状态并输入 /helpxdx status。"; break;
+    case Notice::CancelRefused: body = "当前无法安全取消本次跟随，请查看任务状态或使用原版取消。"; break;
     case Notice::Joined: {
         const char* name = features.names ? fn<const char* (*)(Address, unsigned, int)>(questName)(
             singleton(quest), hunt.number, 0) : nullptr;
@@ -169,14 +177,19 @@ void showStatus(const Party& party, Address net, Address q, Address manager, Ms 
     const auto baseline = checking ? lookup.resident : residentBeforeOffer();
     const bool accepted = baseline.window && baseline.party == party;
     const auto state = menuState(manager, nullptr, accepted ? &baseline : nullptr);
-    const char* info = !s.town ? "不在据点" : s.pending ? "等待接取确认" :
+    const auto windows = observeQuestUi(manager);
+    const char* info = !s.town ? "不在据点" :
+        s.questRoom && s.hasQuest() && windows.prepareActive() ? "已有任务，待命面板已激活" :
+        s.questRoom && s.hasQuest() ? "已进任务房，待命面板未确认" :
+        s.pending ? "等待接取确认" :
         s.hasQuest() ? "已有任务" : !s.ready() ? "当前忙碌" :
         !follower.enabled() ? "未监听救援" : party.isHost() ? "可选择救援" :
         !party.valid() ? "等待集会所确认" :
         state == Menu::Wait ? "等待窗口状态确认" : state == Menu::Back ? "有菜单开启" :
         checking ? "正在核对救援" : "空闲";
     char text[256]{};
-    const auto hunt = party.isHost() ? leader.target() : follower.target();
+    auto hunt = party.isHost() ? leader.target() : follower.target();
+    if (!hunt.valid()) hunt = followHunt();
     const auto now = tickMs();
     logHunt(hunt, "manual status enabled=%d role=%s stage=%s menu=%s id=%u version=%s delay_ms=%llu reason=%s",
             follower.enabled(),
@@ -187,6 +200,7 @@ void showStatus(const Party& party, Address net, Address q, Address manager, Ms 
             event.statusId, TOGETHER_VERSION,
             static_cast<unsigned long long>(now >= event.receivedAt ? now - event.receivedAt : 0), s.reason());
     reportReadiness(hunt, s, "hunter snapshot");
+    logLocalState(hunt, net, q, "status", 0);
     logObservation(hunt, tick, accepted);
     logMenuSnapshot(hunt, manager);
     std::snprintf(text, sizeof(text), "[helpxdx-together] " TOGETHER_VERSION " %s，%s，%s。诊断 #%u",
@@ -403,7 +417,7 @@ bool confirm(const Party& party, Hunt hunt, Address net, Address q) {
         logMenuSnapshot(hunt, singleton(gui));
         return false;
     }
-    const bool ok = submit(net, q, hunt, *verified, lookup.resident);
+    const bool ok = submit(net, q, hunt, *verified, lookup.resident, party);
     if (!ok) traceCheck("native submit declined");
     return ok;
 }
@@ -461,6 +475,7 @@ Party previousParty{};
 void command(Command cmd) {
     if (cmd == Command::Off) cancelBack();
     Event event{cmd};
+    if (cmd == Command::Cancel) event.receivedAt = tickMs();
     if (cmd == Command::Status) {
         // Record receipt even if the next game update is delayed by a transition.
         event.statusId = ++statusCounter;
@@ -475,6 +490,7 @@ void command(Command cmd) {
 }
 
 void observeSelection(Address net, unsigned index) {
+    ++manualSelections;
     if (!net || net != singleton(network) || !inSession(net, 1) ||
         !fn<bool (*)(Address, unsigned)>(isLeader)(net, 1)) return;
     const auto count = at<unsigned>(net, 0x53890);
@@ -532,7 +548,7 @@ void update() {
             leader = {};
             follower.update({});
             lookup = {};
-            requestFailed(net, q, tick);
+            stopTracking(net);
         }
         previousInGame = false;
         previousParty = {};
@@ -548,10 +564,16 @@ void update() {
         previousParty = party;
     }
     auto now = party.valid() ? steam.now() : 0;
+    const auto watched = observeFollow(net, q, party, tick);
+    if (watched != Notice::None) message(watched, followHunt());
     Event event;
     while (inbox.pop(event)) {
         if (event.cmd == Command::Status) {
             showStatus(party, net, q, manager, tick, event);
+            continue;
+        }
+        if (event.cmd == Command::Cancel) {
+            message(cancelFollow(net, q, party, tick, event.receivedAt));
             continue;
         }
         if (event.cmd != Command::Other) {
@@ -581,13 +603,22 @@ void update() {
     }
     startup.update(hunter, manager, tick);
     const auto chosen = leader.target();
+    observeHost(chosen, net, q, tick);
     if (chosen.valid()) {
         bool cancelled = at<int>(q, 0x54) != 1 || currentNumber(q) != chosen.number;
         publish(party, now, tick, standby(net, q, chosen), cancelled);
     }
 
     const auto target = follower.target();
-    const bool failed = requestFailed(net, q, tick);
+    const auto progress = pollJoin(net, q, tick, party);
+    // Switching off stops new offers. Keep feedback for an already queued
+    // native request even after the offer state machine has gone idle.
+    if (follower.stage() != Stage::Submitted &&
+        (progress == JoinProgress::Ready || progress == JoinProgress::Unconfirmed)) {
+        const auto result = progress == JoinProgress::Ready ? Notice::Joined : Notice::PanelMissing;
+        logHunt(followHunt(), "submitted before switch result=%s", outcomeName(result));
+        message(result, followHunt());
+    }
     Frame frame{party, now, tick};
     const bool listening = follower.enabled() && party.valid() && !party.isHost();
     if (listening) frame.remote = steam.read(party);
@@ -639,9 +670,11 @@ void update() {
         }
     }
     if (follower.stage() == Stage::Submitted) {
-        frame.joined = standby(net, q, target);
-        frame.failed = failed;
-        if (failed) {
+        frame.joined = progress == JoinProgress::Ready;
+        frame.failed = progress == JoinProgress::Failed;
+        frame.waitingPanel = progress == JoinProgress::Panel;
+        frame.panelMissing = progress == JoinProgress::Unconfirmed;
+        if (frame.failed) {
             const auto record = readTarget(target.room);
             if (record && record->verify(target) == Check::Full) frame.check = Check::Full;
         }
@@ -678,6 +711,8 @@ void update() {
             lookup.saveChanged, lookup.prepareChanged);
     }
     if (step.notice != Notice::None) {
+        if (step.notice == Notice::Joined || step.notice == Notice::PanelMissing)
+            roomSnapshot("follower", step.hunt, readTarget(step.hunt.room));
         if (step.notice == Notice::Expired) {
             if (!frame.remote) logHunt(target, "SOS stopped - leader message missing");
             else if (frame.remote->hunt != target) logHunt(target, "SOS stopped - leader target changed");

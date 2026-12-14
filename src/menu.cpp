@@ -54,6 +54,52 @@ bool sameTown(const Resident& r, Address manager) {
         at<unsigned>(stage, 0xD328) == r.areaId;
 }
 
+struct GuiList {
+    Address objects{};
+    unsigned rows{}, capacity{};
+
+    explicit GuiList(Address manager) {
+        if (!manager) return;
+        rows = at<unsigned>(manager, 0x268);
+        capacity = at<unsigned>(manager, 0x26C);
+        objects = at<Address>(manager, 0x278);
+    }
+    bool valid() const { return objects && rows && rows <= 2048 && rows <= capacity; }
+    Address operator[](unsigned i) const { return at<Address>(objects, i * sizeof(Address)); }
+};
+
+// A confirmed standby showed 1B/8/0. Other non-idle combinations are
+// useful diagnostics, but are not evidence of a successful local standby.
+constexpr unsigned questWindowRank(unsigned flags, unsigned param, unsigned rno) {
+    if (flags == 0x1B && param == 8 && !rno) return 3;
+    if (flags == 0xB && param == 8 && !rno) return 1;
+    return flags || param || rno ? 2u : 0u;
+}
+
+void observeWindow(QuestUi::Window& window, const GuiList& list, unsigned index, Address object) {
+    ++window.rows;
+    // Duplicate registrations share an object. Avoid allocating a set for
+    // the common case of exactly one object of each type.
+    if (window.instances) {
+        for (unsigned j = 0; j < index; ++j)
+            if (list[j] == object) return;
+    }
+    ++window.instances;
+    const auto flags = at<unsigned>(object, 0x14);
+    const auto param = at<unsigned>(object, 0x0C);
+    const auto rno = at<unsigned>(object, 8);
+    const auto rank = questWindowRank(flags, param, rno);
+    if (rank == 3) ++window.active;
+    // Prefer active over unknown over background. Break ties by value to
+    // keep the snapshot stable when the game reorders the GUI list.
+    const auto prior = questWindowRank(window.flags, window.param, window.rno);
+    if (std::array{rank, flags, param, rno} > std::array{prior, window.flags, window.param, window.rno}) {
+        window.flags = flags;
+        window.param = param;
+        window.rno = rno;
+    }
+}
+
 struct MenuScan {
     Resident saves{};
     MenuDetail unknown{}, prepare{}, back{};
@@ -132,18 +178,17 @@ struct MenuScan {
 
 // Use one classification for idle sampling, join checks, diagnostics and Back.
 // Never stop at the first save object: another protected window may follow.
-MenuScan scanMenus(Address manager, const Hunt* report = nullptr) {
+MenuScan scanMenus(Address manager, const Hunt* report = nullptr, Address joinedScreen = 0) {
     MenuScan scan{};
-    if (!manager) return scan;
-    scan.rows = at<unsigned>(manager, 0x268);
-    scan.capacity = at<unsigned>(manager, 0x26C);
-    const auto objects = at<Address>(manager, 0x278);
-    if (!objects || !scan.rows || scan.rows > 2048 || scan.rows > scan.capacity) return scan;
+    const GuiList list(manager);
+    scan.rows = list.rows;
+    scan.capacity = list.capacity;
+    if (!list.valid()) return scan;
     scan.valid = true;
     scan.saves.manager = manager;
     scan.saves.widget = at<Address>(manager, 0x13FD0);
     for (unsigned i = 0; i < scan.rows; ++i) {
-        const auto object = at<Address>(objects, i * sizeof(Address));
+        const auto object = list[i];
         const auto name = typeName(object);
         const bool save = name == "uGUICommonSaveLoad";
         const bool prepare = name == "uGUIQuestPrepare";
@@ -151,6 +196,10 @@ MenuScan scanMenus(Address manager, const Hunt* report = nullptr) {
         const MenuDetail d{name, at<unsigned>(object, 0x14), at<unsigned>(object, 0x0C),
                            at<unsigned>(object, 8), object};
         if (!save && !prepare) {
+            // The post-join trace has an updating but non-drawing selection
+            // window. Exclude only that exact instance from Back handling.
+            if (object == joinedScreen && name == "uGUIQuestSelect" &&
+                d.flags == 9 && d.param == 8 && d.rno == 0) continue;
             scan.classifyMenu(d, report);
             continue;
         }
@@ -193,6 +242,33 @@ Resident candidate(Party party, Address hunter, const char*& reason) {
     if (!r.stamp.modified || !r.stamp.size) reason = "metadata_unavailable";
     return r;
 }
+}
+
+QuestUi observeQuestUi(Address manager) noexcept {
+    QuestUi ui{};
+    const GuiList list(manager);
+    if (!list.valid()) return ui;
+    ui.valid = true;
+    for (unsigned i = 0; i < list.rows; ++i) {
+        const auto object = list[i];
+        const auto name = typeName(object);
+        if (name == "uGUIQuestPrepare") observeWindow(ui.prepare, list, i, object);
+        else if (name == "uGUIQuestSelect") observeWindow(ui.select, list, i, object);
+    }
+    return ui;
+}
+
+Address selectionScreen(Address manager) noexcept {
+    const GuiList list(manager);
+    if (!list.valid()) return 0;
+    Address selected{};
+    for (unsigned i = 0; i < list.rows; ++i) {
+        const auto obj = list[i];
+        if (!obj || at<Address>(obj) != base + questSelectTable) continue;
+        if ((selected && selected != obj) || typeName(obj) != "uGUIQuestSelect") return 0;
+        selected = obj;
+    }
+    return selected;
 }
 
 // Main-thread observation only, outside of a follow attempt. An incoming offer
@@ -251,9 +327,9 @@ void logMenuSnapshot(Hunt hunt, Address manager) noexcept {
             scan.backgroundRows, scan.activeRows, scan.uncertainRows);
 }
 
-Menu menuState(Address manager, MenuDetail* detail, const Resident* resident) {
+Menu menuState(Address manager, MenuDetail* detail, const Resident* resident, Address joinedScreen) {
     if (detail) *detail = {};
-    const auto scan = scanMenus(manager);
+    const auto scan = scanMenus(manager, nullptr, joinedScreen);
     const auto& saves = scan.saves;
     auto wait = [detail](MenuDetail d) {
         if (detail) *detail = d;

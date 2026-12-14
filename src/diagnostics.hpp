@@ -38,6 +38,7 @@ inline const char* outcomeName(Notice value) noexcept {
     case Notice::Full: return "full";
     case Notice::Failed: return "join_failed";
     case Notice::Joined: return "standby";
+    case Notice::PanelMissing: return "panel_unconfirmed";
     case Notice::Unavailable: return "unavailable";
     default: return "none";
     }

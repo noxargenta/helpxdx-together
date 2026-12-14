@@ -43,6 +43,9 @@ int category = 3;
 std::optional<Offer> broadcast;
 Id roomRead{}, roomJoined{};
 unsigned requests{}, joins{}, accepts{}, cancels{}, validators{};
+unsigned finishCalls{};
+bool autoSelection = true;
+Address defaultSelection{}, defaultPrepare{};
 using Callback = void (*)(void*, bool, BYTE);
 void* who{};
 Callback cb{};
@@ -70,6 +73,38 @@ void menu(const char* name) {
     set(dti, 8, str);
     strcpy_s(reinterpret_cast<char*>(str), 80, name);
 }
+// Keep the full-size selection object clear of the packed 0x300-byte GUI
+// rows, and use independent simulated type getters for the two quest panels.
+void installQuestType(Address table, unsigned index, const char* name) {
+    const auto getter = base + 0x150000 + index * 0x100;
+    const auto dti = base + 0x3600000 + index * 0x100;
+    const auto str = dti + 0x40;
+    set(table, 0x20, getter);
+    set(getter, 0, 0x05058D48u);
+    set(getter, 3, static_cast<int>(dti - getter - 7));
+    set<BYTE>(getter, 7, 0xC3);
+    set(dti, 8, str);
+    strcpy_s(reinterpret_cast<char*>(str), 80, name);
+}
+void appendQuestWindow(Address obj) {
+    const auto rows = at<unsigned>(manager, 0x268);
+    const auto list = at<Address>(manager, 0x278);
+    REQUIRE(list == base + 0x9000 && rows < 256);
+    set(list, rows * sizeof(Address), obj);
+    set(manager, 0x268, rows + 1);
+    if (at<unsigned>(manager, 0x26C) <= rows) set(manager, 0x26C, rows + 1);
+}
+void ensureSelection() {
+    if (!autoSelection) return;
+    const auto rows = at<unsigned>(manager, 0x268);
+    const auto list = at<Address>(manager, 0x278);
+    if (!list || !rows || rows > at<unsigned>(manager, 0x26C) || rows > 256) return;
+    for (unsigned i = 0; i < rows; ++i) {
+        const auto obj = at<Address>(list, i * sizeof(Address));
+        if (obj && at<Address>(obj) == base + questSelectTable) return;
+    }
+    appendQuestWindow(defaultSelection);
+}
 void resetHunter() {
     set(q, 0x54, 0);
     set(q, 0x4C, -1);
@@ -86,6 +121,11 @@ void resetHunter() {
     set<BYTE>(net, 0x549D5, 0);
     onlineQuest = false;
     allow = acceptJoin = true;
+    std::memset(reinterpret_cast<void*>(defaultSelection), 0, 0x126D0);
+    set(defaultSelection, 0, base + questSelectTable);
+    set(defaultSelection, 0x14, 0xBu);
+    set(defaultSelection, 0x0C, 8u);
+    set(defaultSelection, 0x35B0, -1);
     menu("uGUIHudItemBase");
 }
 void versionGuards() {
@@ -108,7 +148,9 @@ void versionGuards() {
     for (auto sig : signatures) {
         std::memcpy(image.data() + sig.offset, sig.bytes.data(), sig.bytes.size());
     }
-    for (auto site : {std::pair{sosReturn, joinResult}, {chatReturn, sendText}, {keyboardReturn, keyboardScan}}) {
+    for (auto site : {std::pair{sosReturn, joinResult}, {chatReturn, sendText},
+                      {finishReturn, finishSelection}, {panelReturn, panelDispatch}, {prepareReturn, finishPanel},
+                      {keyboardReturn, keyboardScan}}) {
         REQUIRE(mismatch() == site.first);
         set<BYTE>(base, site.first - 5, 0xE8);
         set<std::int32_t>(base, site.first - 4, static_cast<std::int32_t>(site.second - site.first));
@@ -214,6 +256,13 @@ void initialize() {
     definition = base + 0xD000;
     keyboard = base + 0x10000;
     object = base + 0x12000;
+    defaultSelection = base + 0x60000;
+    defaultPrepare = base + 0x80000;
+    installQuestType(base + questSelectTable, 0, "uGUIQuestSelect");
+    installQuestType(base + 0x3600400, 1, "uGUIQuestPrepare");
+    set(defaultPrepare, 0, base + 0x3600400);
+    set(defaultPrepare, 0x14, 0x1Bu);
+    set(defaultPrepare, 0x0C, 8u);
     set(base, area, base + 0x40000);
     set(singleton(area), 0xD328, 306u);
     set(base, network, net);
@@ -272,13 +321,26 @@ void dispatched(unsigned n) {
     REQUIRE(requestPending());
     REQUIRE(cb != nullptr);
 }
+void showStablePanel() {
+    const auto rows = at<unsigned>(manager, 0x268);
+    const auto capacity = at<unsigned>(manager, 0x26C);
+    const auto list = at<Address>(manager, 0x278);
+    const auto next = at<Address>(list, rows * sizeof(Address));
+    if (!observeQuestUi(manager).prepareActive()) appendQuestWindow(defaultPrepare);
+    step();
+    for (int i = 0; i < 3; ++i) step(100);
+    set(list, rows * sizeof(Address), next);
+    set(manager, 0x268, rows);
+    set(manager, 0x26C, capacity);
+}
 void approvalReceived() {
     onlineQuest = true;
     set(net, 0x53748, sos.room);
     if (cb) cb(who, true, 0);
     step();
     set(net, 0x583798, 1);
-    step();
+    if (partyView.isHost() || approvalState != 2) step();
+    else showStablePanel();
 }
 void observe() {
     set<Address>(manager, 0x13FD0, 0);
@@ -489,7 +551,7 @@ void safeguards() {
     approvalReceived();
     REQUIRE(requestPending() && messages.size() == before);
     approvalState = 2;
-    step();
+    showStablePanel();
     REQUIRE(!requestPending() && messages.size() == before + 1);
     REQUIRE(messages.back().find("自行确认出发") != std::string::npos);
     resetHunter();
@@ -832,7 +894,7 @@ void diagnosticFlow() {
     REQUIRE(logged("room members=2 capacity=4"));
     REQUIRE(logged("native join callback accepted=1 code=0"));
     REQUIRE(logged("native standby confirmed"));
-    REQUIRE(logged(std::string(tag) + "follow outcome (0x00000008) result=standby total_ms=370"));
+    REQUIRE(logged(std::string(tag) + "follow outcome (0x00000008) result=standby total_ms=670"));
     for (const auto& line : diagnostics) {
         for (auto id : {member.me, member.owner, member.hall, sos.room, sos.started}) {
             REQUIRE(line.find(std::to_string(id)) == std::string::npos);
@@ -1176,6 +1238,10 @@ Address idlePair() {
     addWindow(0, "uGUICommonSaveLoad");
     return addWindow(1, "uGUIQuestPrepare");
 }
+
+#include "gui_checks.hpp"
+#include "finish_checks.hpp"
+#include "standby_guards.hpp"
 
 void idlePrepare() {
     sos.number = 66845;
@@ -1668,7 +1734,11 @@ bool Steam::write(const Party& party, const Wire& wire) const noexcept {
     broadcast = decode(wire.data());
     return true;
 }
-bool Steam::fresh(Id room) const noexcept { return freshRoom && room == roomRead; }
+bool Steam::fresh(Id room) const noexcept {
+    if (!freshRoom || room != roomRead) return false;
+    ensureSelection();
+    return true;
+}
 bool Steam::roomFailed(Id room) const noexcept { return failedRoom && room == roomRead; }
 bool Steam::request(Id room) const noexcept { roomRead = room; ++requests; return true; }
 std::string_view Steam::field(Id room, const char* key) const noexcept {
@@ -1691,6 +1761,15 @@ Address simulatedFunction(Address rva) noexcept {
     ROUTE(isLeader, (Address, unsigned i) { REQUIRE(i == 1); return partyView.isHost(); });
     ROUTE(localOwnsQuest, (Address) { return false; });
     ROUTE(approval, (Address) -> BYTE { return approvalState; });
+    ROUTE(finishSelection, (Address ui) {
+        REQUIRE(ui && at<Address>(ui) == base + questSelectTable);
+        REQUIRE(at<int>(ui, 0x2918) == 1 && at<unsigned>(ui, 0x292C) == sos.number);
+        REQUIRE(at<int>(ui, 0x2920) == category && at<int>(q, 0x131FC) != 1);
+        const auto phase = at<int>(ui, 0x366C);
+        REQUIRE(phase == 0 || phase == 2 || phase == 4);
+        ++finishCalls;
+        set(ui, 0x366C, phase == 0 ? 2 : phase == 2 ? 4 : 5);
+    });
     ROUTE(localMessage, (Address chatManager, const char* s, float delay, int target, bool important) {
         REQUIRE(chatManager == singleton(chat) && delay == 0.0f && target == -1);
         messages.emplace_back(s);
@@ -1783,6 +1862,9 @@ Address simulatedFunction(Address rva) noexcept {
 int main(int argc, char** argv) {
     versionGuards();
     initialize();
+    if (argc == 2 && std::strcmp(argv[1], "quest-windows") == 0) { questUiChecks(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "local-standby") == 0) { finishChecks(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "standby-guards") == 0) { standbyGuards(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "idle-prepare") == 0) { idlePrepare(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "background-menus") == 0) { backgroundMenus(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "menu-identity") == 0) { menuIdentity(); return 0; }

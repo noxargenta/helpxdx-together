@@ -7,6 +7,7 @@
 #include <intrin.h>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <string_view>
 
@@ -88,6 +89,47 @@ void scanKeyboard(Address keyboard) {
 struct Hooks {
     std::array<SafetyHookInline, 5> slots;
     SafetyHookMid shared;
+    SafetyHookMid depart;
+    SafetyHookMid cancel;
+};
+
+// SPL AddressRecords.json, Quest:DepartOnQuest at entry and Quest:CancelQuest
+// at +28. Match the entire verified 15.23.00 prefix as well as the SPL pattern.
+constexpr Signature departEntry{0x1B69F10, "\x48\x8B\xC4\x53\x55\x48\x81\xEC\x08\x02\x00\x00"sv};
+constexpr Signature cancelEntry{0x1B66370,
+    "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x48\x89\x7C\x24\x18\x55"
+    "\x41\x56\x41\x57\x48\x8D\xAC\x24\xA0\xFE\xFF\xFF"
+    "\x48\x81\xEC\x60\x02\x00\x00\x45\x33\xFF\x48\x8B\xD9"sv};
+static_assert(cancelEntry.bytes.size() == 28 + 13);
+
+void observeDeparture(SafetyHookContext& ctx) {
+    if (running() && ctx.rcx && ctx.rcx == singleton(quest)) ++departureEvents;
+}
+
+void observeCancellation(SafetyHookContext& ctx) {
+    if (running() && ctx.rcx && ctx.rcx == singleton(quest)) ++cancelEvents;
+}
+
+bool enableObserver(SafetyHookMid& slot, Signature sig, safetyhook::MidHookFn callback) noexcept {
+    try {
+        auto* entry = reinterpret_cast<void*>(base + sig.offset);
+        if (std::memcmp(entry, sig.bytes.data(), sig.bytes.size())) return false;
+        auto hook = SafetyHookMid::create(entry, callback, SafetyHookMid::StartDisabled);
+        if (!hook) return false;
+        const auto& bytes = hook->original_bytes();
+        if (bytes.empty() || bytes.size() > sig.bytes.size() ||
+            std::memcmp(bytes.data(), sig.bytes.data(), bytes.size()) ||
+            std::memcmp(entry, sig.bytes.data(), sig.bytes.size())) return false;
+        slot = std::move(*hook);
+        return slot.enable() && slot.enabled();
+    } catch (...) {
+        return false;
+    }
+}
+
+struct Observers {
+    bool depart{};
+    bool cancel{};
 };
 
 template<class Fn>
@@ -104,7 +146,7 @@ bool prepare(SafetyHookInline& slot, Address rva, Fn hook, Fn& trampoline) {
     return trampoline != nullptr;
 }
 
-bool activate(const Startup& config) {
+bool activate(const Startup& config, Observers& observers) {
     auto hooks = std::make_unique<Hooks>();
     auto& slots = hooks->slots;
     if (!prepare(slots[0], sendText, &send, originalChat) ||
@@ -131,7 +173,7 @@ bool activate(const Startup& config) {
 
     // The DLL is pinned. Keep the trampolines alive through process teardown,
     // including if another thread is already in a pass-through hook on failure.
-    (void)hooks.release();
+    auto* const pinnedHooks = hooks.release();
     for (auto& slot : slots) {
         if (!slot) continue;
         if (auto status = slot.enable(); !status) {
@@ -153,6 +195,8 @@ bool activate(const Startup& config) {
         }
         log("main update - shared entry compatibility active");
     }
+    observers.depart = enableObserver(pinnedHooks->depart, departEntry, &observeDeparture);
+    observers.cancel = enableObserver(pinnedHooks->cancel, cancelEntry, &observeCancellation);
     if (!features.keyboard) log("optional - close menus manually");
     if (!features.names) log("optional - generic quest messages");
     if (!features.investigations) log("optional - investigations unavailable");
@@ -208,17 +252,20 @@ DWORD WINAPI initialize(void*) {
         return 0;
     }
     try {
-        if (!activate(config)) {
+        Observers observers;
+        if (!activate(config, observers)) {
             log("disabled - activating hooks failed");
             return 0;
         }
         char summary[256]{};
         std::snprintf(summary, sizeof(summary),
-            "startup - elapsed_ms=%llu frame=%s category=%s keyboard=%d names=%d investigations=%d special=%d expeditions=%d enabled=1",
+            "startup - elapsed_ms=%llu frame=%s category=%s keyboard=%d names=%d investigations=%d special=%d expeditions=%d "
+            "depart_observer=%d cancel_observer=%d enabled=1",
             static_cast<unsigned long long>(tickMs() - initTime),
             config.main == MainPath::Shared ? "shared" : "original",
             config.category == CategoryStatus::QuestLoader ? "QuestLoader" : "original",
-            features.keyboard, features.names, features.investigations, features.special, features.expeditions);
+            features.keyboard, features.names, features.investigations, features.special, features.expeditions,
+            observers.depart, observers.cancel);
         log(summary);
         ready.store(true);
         log("ready - local commands and SOS tracking installed");
