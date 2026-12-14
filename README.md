@@ -1,10 +1,16 @@
-# helpxdx-together 0.1.1-test
+# helpxdx-together 0.1.2-test
 
-面向 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。此包用于联机验证，尚未确认真实 SOS 能进入待命。旧版已在标题界面加载，实机日志曾显示 Steam 接口未就绪。本版调整了 Steam 接口获取方式，已通过离线模拟，尚未在游戏中复验。
+面向 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。此版本专门处理任务类别入口与 QuestLoader 的兼容问题。0.1.1-test 的所长端已有 Steam 就绪和发布 SOS 的日志。0.1.2-test 仅做离线验证，仍需实机确认能否跟随到待命。
+
+## 遇到 0x019751B0 启动错误
+
+先让报错一方退出游戏，覆盖同名 DLL 并重启。正常的 0.1.1-test 所长端可以保留，两个版本使用相同的联机消息格式。无需额外安装 QuestLoader 或 SafetyHook。先在标题页查看最新日志，确认有 `ready - local commands and SOS tracking installed` 和 `main update active`，再进集会所。
+
+如有 `quest category - QuestLoader compatibility active`，表示识别到同目录 QuestLoader 并已启用兼容处理。原版入口不显示此行。如果仍有 `disabled - ...`，请提供从本次启动开始的全部插件日志和 plugins 文件名列表，无需反复接任务。
 
 ## 安装和卸载
 
-1. 所长和参加测试的队员都要安装同一版模组。先确认 [Stracker's Loader](https://www.nexusmods.com/monsterhunterworld/mods/1982) 及其前置可用。无需额外安装 LuaEngine 或 SharpPluginLoader。安装包不含游戏、加载器或 Steam 文件。
+1. 所长和需要跟随的队员都要安装模组。先确认 [Stracker's Loader](https://www.nexusmods.com/monsterhunterworld/mods/1982) 及其前置可用。无需额外安装 LuaEngine 或 SharpPluginLoader。安装包不含游戏、加载器或 Steam 文件。
 2. 退出游戏。将 ZIP 中的 `nativePC` 合并到含有 `MonsterHunterWorld.exe` 的目录。最终文件应是 `nativePC\plugins\helpxdx-together.dll`。如有旧测试版，仅覆盖同名 DLL。不要删除整个 plugins 目录。
 3. 建议先备份存档，在仅限邀请的集会所与熟悉的队友测试。先停用可能自动准备或出发的其他插件，便于判断待命效果。
 4. 卸载时退出游戏，删除同名 DLL，可一并删除旁边的 `helpxdx-together.log`。
@@ -12,7 +18,7 @@
 ## 先做两人验证
 
 1. 启动游戏进入据点，观察本人右侧聊天栏有无一次 `[helpxdx-together]` 开启提示。每次启动默认开启，不保存开关。分别输入 `/helpxdx off` 和 `/helpxdx on`，每次应只有本人收到一次提示。若指令被其他玩家看到，先停止测试并检查加载。
-2. 两人进入同一集会所，在各自的 `nativePC\plugins\helpxdx-together.log` 中找到最近的 `0.1.1-test` 启动行。两边都要有 `Steam matchmaking available`，所长应看到 `hall role - leader`，队员应看到 `hall role - follower`。缺任一项就先收集日志，无需反复接任务。
+2. 两人进入同一集会所，在各自的 `nativePC\plugins\helpxdx-together.log` 中找到最近的启动行。两边都要有 `Steam matchmaking available`，所长应看到 `hall role - leader`，队员应看到 `hall role - follower`。缺任一项就先收集日志，无需反复接任务。
 3. 队员留在据点并保持无任务，所长从「响应救难信号」选一场仍有至少两个空位的 SOS。优先用另一位知情朋友发出的信号。普通集会所任务不会触发。所长获准加入后先留在待命，队员无需自行搜索。
 4. 核对队员进入的是同一场救援，任务发布者和成员一致，且保持待命。由本人决定出发或取消。取消后不应重复接取。下一轮再测试已有任务、用餐和装备菜单，以及所长关闭插件后不再带队。
 5. 失败时提供两端最近一轮启动开始的插件日志，附所长和队员各自看到的提示。无需发送存档、账号、密码或完整游戏目录。

@@ -49,7 +49,7 @@ bool checkSelection(Address q, const QuestRecord& record) {
     const auto screen = row.screen();
     const auto data = row.data();
     const auto number = record.number();
-    const auto type = fn<int (*)(std::uint32_t, bool)>(questCategory)(number, false);
+    const auto type = fn<int (*)(std::uint32_t, int)>(questCategory)(number, 0);
     if (type < 0 || type > 12) return false;
     row.category = type;
     row.ui.fill(0);

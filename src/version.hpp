@@ -132,8 +132,18 @@ inline bool compatibleBuild() noexcept {
            pe.FileHeader.TimeDateStamp == timeStamp && pe.OptionalHeader.SizeOfImage == imageSize;
 }
 
-inline Address mismatch() noexcept {
+enum class CategoryStatus { Original, QuestLoader, UnknownEntry, InvalidCaller, UnknownOwner };
+struct CategoryProbe {
+    // The only variable part of the test fixture is how a code address maps to a module.
+    bool (*isPeer)(Address, HMODULE) noexcept;
+    Address (*relayTarget)(Address) noexcept;
+};
+extern const CategoryProbe localCategoryProbe;
+CategoryStatus inspectCategory(HMODULE self, const CategoryProbe& probe = localCategoryProbe) noexcept;
+
+inline Address mismatch(CategoryStatus category = CategoryStatus::Original) noexcept {
     for (auto sig : signatures) {
+        if (sig.offset == questCategory && category == CategoryStatus::QuestLoader) continue;
         if (std::memcmp(reinterpret_cast<void*>(base + sig.offset), sig.bytes.data(), sig.bytes.size()))
             return sig.offset;
     }

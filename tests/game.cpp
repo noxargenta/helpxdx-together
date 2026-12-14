@@ -107,6 +107,42 @@ void versionGuards() {
         REQUIRE(mismatch() == sig.offset);
         image[sig.offset] ^= 0x25;
     }
+    REQUIRE(inspectCategory(nullptr) == CategoryStatus::Original);
+    constexpr Address callSite = 0x11453DE;
+    constexpr Address peer = 0xA120;
+    constexpr Address relay = 0xB120;
+    const CategoryProbe fixture{
+        [](Address address, HMODULE) noexcept { return address == base + peer; },
+        [](Address address) noexcept { return address == base + relay ? base + peer : Address{}; }
+    };
+    const auto original = at<std::uint64_t>(base, questCategory);
+    auto redirect = [](Address target) {
+        set<BYTE>(base, questCategory, 0xE9);
+        set<std::int32_t>(base, questCategory + 1, static_cast<std::int32_t>(target - questCategory - 5));
+    };
+    redirect(peer);
+    REQUIRE(mismatch() == questCategory);
+    REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::InvalidCaller);
+    set<BYTE>(base, callSite, 0xE8);
+    set<std::int32_t>(base, callSite + 1, static_cast<std::int32_t>(questCategory - callSite - 5));
+    REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::QuestLoader);
+    REQUIRE(inspectCategory(GetModuleHandleW(nullptr)) == CategoryStatus::UnknownOwner);
+    REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == 0);
+    redirect(relay);
+    REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::QuestLoader);
+    REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == 0);
+    image[questCategory+5] ^= 1;
+    REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::UnknownEntry);
+    REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == questCategory);
+    image[questCategory+5] ^= 1;
+    image[canJoin] ^= 1;
+    REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == canJoin);
+    image[canJoin] ^= 1;
+    redirect(peer + 1);
+    REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::UnknownOwner);
+    REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == questCategory);
+    set(base, questCategory, original);
+    REQUIRE(inspectCategory(nullptr) == CategoryStatus::Original && mismatch() == 0);
 }
 
 void initialize() {
@@ -452,7 +488,7 @@ Address simulatedFunction(Address rva) noexcept {
     ROUTE(approval, (Address) -> BYTE { return approvalState; });
     ROUTE(localMessage, (Address, const char* s, float, int, bool) { messages.emplace_back(s); });
     ROUTE(questName, (Address, unsigned n, int) -> const char* { REQUIRE(n == sos.number); return "黑龙"; });
-    ROUTE(questCategory, (unsigned, bool) { return category; });
+    ROUTE(questCategory, (unsigned, int flag) { REQUIRE(flag == 0); return category; });
     ROUTE(questRank, (unsigned) -> std::uint16_t { return 10; });
     ROUTE(getDefinition, (Address, unsigned n) {
         REQUIRE(n == at<unsigned>(definition, 0x30));

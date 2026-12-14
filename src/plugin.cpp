@@ -126,10 +126,18 @@ DWORD WINAPI initialize(void*) {
     HMODULE pinned{};
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                             reinterpret_cast<LPCWSTR>(self), &pinned)) return 0;
-    log("helpxdx-together 0.1.1-test - checking 15.23.00");
+    log("helpxdx-together 0.1.2-test - checking 15.23.00");
     // Give the loader and previously installed plugins time to finish starting.
     Sleep(2500);
-    if (const auto where = mismatch()) {
+    const auto category = inspectCategory(self);
+    switch (category) {
+    case CategoryStatus::QuestLoader: log("quest category - QuestLoader compatibility active"); break;
+    case CategoryStatus::UnknownOwner: log("quest category - unrecognized redirect owner"); break;
+    case CategoryStatus::InvalidCaller: log("quest category - caller mismatch"); break;
+    case CategoryStatus::UnknownEntry: log("quest category - unrecognized entry"); break;
+    default: break;
+    }
+    if (const auto where = mismatch(category)) {
         log("disabled - expected code not present at RVA", static_cast<std::uint32_t>(where));
         return 0;
     }
