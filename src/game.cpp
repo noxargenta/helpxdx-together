@@ -48,12 +48,30 @@ struct Inbox {
 
 struct Lookup {
     Ms requested{};
+    Ms received{};
     Ms lastCheck{};
     Ms began{};
     unsigned tries{};
     bool allowed{};
+    bool refreshing{};
+    bool querySent{};
+    char lastReason[176]{};
     std::optional<QuestRecord> record{};
 } lookup;
+
+void traceCheck(const char* reason, const MenuDetail* detail = nullptr) {
+    char text[176]{};
+    if (detail && !detail->name.empty()) {
+        std::snprintf(text, sizeof(text), "SOS check - %s %.*s flags=%X param=%X", reason,
+                      static_cast<int>(detail->name.size()), detail->name.data(),
+                      detail->flags, detail->param);
+    } else {
+        std::snprintf(text, sizeof(text), "SOS check - %s", reason);
+    }
+    if (std::strcmp(lookup.lastReason, text) == 0) return;
+    std::memcpy(lookup.lastReason, text, sizeof(text));
+    log(text);
+}
 
 void message(Notice n, Hunt hunt = {}) {
     auto channelManager = singleton(chat);
@@ -106,53 +124,104 @@ void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancell
 
 void request(Hunt hunt, Ms now) {
     lookup.requested = now;
+    lookup.received = 0;
     ++lookup.tries;
-    if (!steam.request(hunt.room)) log("Steam room query deferred");
+    lookup.querySent = steam.request(hunt.room);
+    if (!lookup.querySent) log("Steam room query deferred");
 }
 
-std::optional<QuestRecord> readTarget(Id room) {
+std::optional<QuestRecord> readTarget(Id room, bool diagnose = false) {
     const auto size = steam.field(room, "BinarySize");
-    if (size != "253") return {};
-    return parseRecord("253", steam.field(room, "BinaryData"));
+    if (size != "253") {
+        if (diagnose) traceCheck(size.empty() ? "missing BinarySize" : "unexpected BinarySize");
+        return {};
+    }
+    const auto binary = steam.field(room, "BinaryData");
+    const auto record = parseRecord("253", binary);
+    if (diagnose && !record) traceCheck(binary.empty() ? "missing BinaryData" : "invalid BinaryData");
+    return record;
 }
 
 Check inspect(Address q, Hunt target, Ms tick) {
     if (tick - lookup.lastCheck < 65) return Check::Pending;
     lookup.lastCheck = tick;
     const bool fresh = steam.fresh(target.room);
-    auto record = fresh ? readTarget(target.room) : std::nullopt;
-    if (!record || record->verify(target) == Check::Unavailable) {
+    if (!fresh) traceCheck(lookup.querySent ? "waiting for room callback" : "room query rejected");
+    const auto record = fresh ? readTarget(target.room, true) : std::nullopt;
+    const auto state = record ? record->verify(target) : Check::Unavailable;
+    if (state == Check::Unavailable) {
+        if (record) {
+            if (record->number() != target.number) traceCheck("quest number changed");
+            else if (record->start() != target.started) traceCheck("SOS start time changed");
+            else traceCheck("invalid room members or quest fields");
+        }
         if (tick - lookup.requested >= 900 && lookup.tries < 3) request(target, tick);
-        return tick - lookup.requested < 1500 && tick - lookup.began < 10000
-            ? Check::Pending : Check::Unavailable;
+        return tick - lookup.requested < 1500 ? Check::Pending : Check::Unavailable;
     }
-    if (tick - lookup.requested >= 1500) {
+    if (state == Check::Full) {
+        traceCheck("room full");
+        return Check::Full;
+    }
+    if (!lookup.received) {
+        lookup.received = tick;
+        traceCheck(lookup.refreshing ? "room refreshed" : "room matched");
+    }
+    if (!lookup.allowed || !lookup.record || lookup.record->data != record->data) {
+        if (!eligible(q, *record)) {
+            traceCheck("local eligibility check failed");
+            return Check::Unavailable;
+        }
+        lookup.allowed = true;
+        lookup.record = record;
+        traceCheck("eligibility passed");
+    }
+    MenuDetail detail{};
+    switch (menuState(singleton(gui), &detail)) {
+    case Menu::Back:
+        traceCheck("closing menu", &detail);
+        return Check::Menu;
+    case Menu::Wait:
+        traceCheck(detail.name.empty() ? "GUI list unavailable" : "waiting for window", &detail);
+        return Check::Pending;
+    case Menu::None: break;
+    }
+    // Refresh only when we can submit. A slow but valid callback must not
+    // immediately invalidate itself by being older than its request timestamp.
+    if (tick - lookup.received >= 1500) {
+        traceCheck("refreshing after wait");
+        lookup.refreshing = true;
         lookup.tries = 0;
         request(target, tick);
         return Check::Pending;
     }
-    if (record->verify(target) == Check::Full) return Check::Full;
-    if (!lookup.allowed || !lookup.record || lookup.record->data != record->data) {
-        if (!eligible(q, *record)) return Check::Unavailable;
-        lookup.allowed = true;
-        lookup.record = record;
-    }
-    switch (menuState(singleton(gui))) {
-    case Menu::Back: return Check::Menu;
-    case Menu::Wait: return Check::Pending;
-    case Menu::None: break;
-    }
+    traceCheck("ready to submit");
     return Check::Ready;
 }
 
 bool confirm(const Party& party, Hunt hunt, Address net, Address q) {
     const auto current = partyNow(net);
-    if (party != current || !follower.enabled() || !idle(net, q)) return false;
+    if (party != current || !follower.enabled() || !idle(net, q)) {
+        traceCheck("hall or hunter changed before submit");
+        return false;
+    }
     auto latest = steam.read(current);
-    if (!latest || !latest->valid(current, steam.now()) || latest->hunt != hunt) return false;
-    if (!steam.fresh(hunt.room)) return false;
-    const auto verified = readTarget(hunt.room);
-    return verified && menuState(singleton(gui)) == Menu::None && submit(net, q, hunt, *verified);
+    if (!latest || !latest->valid(current, steam.now()) || latest->hunt != hunt) {
+        traceCheck("offer changed before submit");
+        return false;
+    }
+    if (!steam.fresh(hunt.room)) {
+        traceCheck("room data invalidated before submit");
+        return false;
+    }
+    const auto verified = readTarget(hunt.room, true);
+    if (!verified) return false;
+    if (menuState(singleton(gui)) != Menu::None) {
+        traceCheck("window opened before submit");
+        return false;
+    }
+    const bool ok = submit(net, q, hunt, *verified);
+    if (!ok) traceCheck("native submit declined");
+    return ok;
 }
 
 bool steamReady{};
@@ -295,6 +364,13 @@ void update() {
     const auto step = follower.update(frame);
     if (follower.stage() != Stage::Inspecting) cancelBack();
     if (step.notice != Notice::None) {
+        if (step.notice == Notice::Expired) {
+            if (!frame.remote) log("SOS stopped - leader message missing");
+            else if (frame.remote->hunt != target) log("SOS stopped - leader target changed");
+            else if (!frame.remote->valid(party, now)) log("SOS stopped - stale heartbeat or offer");
+            else if (tick - lookup.began >= 10000) log("SOS stopped - local check timeout");
+            else log("SOS stopped - leader offer replaced");
+        }
         message(step.notice, step.hunt);
         log("follow outcome", static_cast<unsigned>(step.notice));
     }

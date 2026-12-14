@@ -18,6 +18,12 @@ Address q = reinterpret_cast<Address>(qMem.data());
 Address manager = reinterpret_cast<Address>(guiMem.data());
 Address playerObject, entry, fields, definition, keyboard, object;
 std::vector<std::string> messages;
+std::vector<std::string> diagnostics;
+bool logged(std::string_view needle) {
+    for (const auto& value : diagnostics)
+        if (value.find(needle) != std::string::npos) return true;
+    return false;
+}
 Ms clockMs = 100000;
 constexpr Party host{0x0186000000000101ULL, 0x0110000100000001ULL, 0x0110000100000001ULL};
 constexpr Party member{host.hall, host.owner, host.owner + 1};
@@ -46,6 +52,8 @@ void step(Ms delta = 60) {
     update();
 }
 void menu(const char* name) {
+    set(object, 0x14, 3u);
+    set(object, 0x0C, 2u);
     auto table = base + 0x3218D08;
     auto getter = base + 0x10C58F0;
     auto dti = base + 0x4F8DC20;
@@ -437,6 +445,76 @@ void safeguards() {
     resetHunter();
 }
 
+void waitDiagnostics() {
+    resetHunter();
+    auto oldJoins = joins;
+    auto oldRequests = requests;
+    diagnostics.clear();
+    menu("uGUIQuestPrepare");
+    set(object, 0x14, 0u);
+    set(object, 0x0C, 0u);
+    REQUIRE(menuState(manager) == Menu::None);
+    announce(2);
+    step(1600);
+    dispatched(++oldJoins);
+    REQUIRE(requests == oldRequests + 1);
+    REQUIRE(logged("room matched") && logged("ready to submit"));
+    approvalReceived();
+    resetHunter();
+    diagnostics.clear();
+    oldRequests = requests;
+    menu("uGUICommonSaveLoad");
+    set(object, 0x14, 0u);
+    REQUIRE(menuState(manager) == Menu::Wait);
+    announce(2);
+    for (int i = 0; i < 100; ++i) step(100);
+    REQUIRE(logged("waiting for window uGUICommonSaveLoad") && logged("local check timeout"));
+    REQUIRE(requests == oldRequests + 1 && joins == oldJoins);
+    resetHunter();
+    diagnostics.clear();
+    oldRequests = requests;
+    menu("uGUIStartMenu");
+    announce(2);
+    for (int i = 0; i < 30; ++i) step(100);
+    REQUIRE(requests == oldRequests + 1 && joins == oldJoins);
+    REQUIRE(logged("closing menu uGUIStartMenu"));
+    set(object, 0x14, 0u);
+    set(object, 0x0C, 0u);
+    step(100);
+    REQUIRE(requests == oldRequests + 2 && joins == oldJoins && logged("refreshing after wait"));
+    freshRoom = false;
+    step(100);
+    REQUIRE(joins == oldJoins && logged("waiting for room callback"));
+    freshRoom = true;
+    fixture(4);
+    step(100);
+    REQUIRE(joins == oldJoins && logged("room full"));
+    resetHunter();
+    diagnostics.clear();
+    menu("uGUIEquipBox");
+    announce(2);
+    for (int i = 0; i < 18; ++i) step(100);
+    menu("uGUIHudItemBase");
+    step(100);
+    REQUIRE(joins == oldJoins);
+    step(100);
+    dispatched(++oldJoins);
+    REQUIRE(logged("room refreshed"));
+    approvalReceived();
+    resetHunter();
+    diagnostics.clear();
+    announce(2);
+    blob[0] = '!';
+    for (int i = 0; i < 34; ++i) step(100);
+    REQUIRE(joins == oldJoins && logged("invalid BinaryData"));
+    REQUIRE(messages.back().find("核实") != std::string::npos);
+    diagnostics.clear();
+    announce(2);
+    broadcast.reset();
+    step(100);
+    REQUIRE(joins == oldJoins && logged("leader message missing"));
+}
+
 void moreCategories() {
     for (auto example : {std::pair{2, 30017u}, {4, 40101u}, {9, 49101u}, {12, 10150u}}) {
         resetHunter();
@@ -478,7 +556,7 @@ std::string_view Steam::field(Id room, const char* key) const noexcept {
 
 namespace together::mhw {
 Ms tickMs() noexcept { return clockMs; }
-void log(const char*, std::uint32_t) noexcept {}
+void log(const char* text, std::uint32_t) noexcept { diagnostics.emplace_back(text); }
 Address simulatedFunction(Address rva) noexcept {
 #define ROUTE(key, ...) case key: return reinterpret_cast<Address>(+[] __VA_ARGS__)
     switch (rva) {
@@ -577,6 +655,7 @@ int main() {
     observe();
     follow();
     safeguards();
+    waitDiagnostics();
     moreCategories();
     std::printf("Passed %u adapter checks, %u eligibility calls\n", checks, validators);
 }

@@ -1,6 +1,12 @@
-# helpxdx-together 0.1.2-test
+# helpxdx-together 0.1.3-test
 
-面向 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。此版本专门处理任务类别入口与 QuestLoader 的兼容问题。0.1.1-test 的所长端已有 Steam 就绪和发布 SOS 的日志。0.1.2-test 仅做离线验证，仍需实机确认能否跟随到待命。
+适用于 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。本版调整队员端的界面判断和场次刷新，新增分阶段日志，保留 0.1.2 的 QuestLoader 兼容处理。已经通过离线模拟，尚未验证实机接取和待命。
+
+## 先核对测试角色
+
+所长和要自动跟随的队员都必须运行 helpxdx-together 并开启功能。发出救难信号的玩家无需安装。QuestLoader 是单独的自定义任务加载器，不是本模组的前置。
+
+如果只有一方更新，优先更新这轮要跟随的队员。正常工作的 0.1.1 或 0.1.2 所长端可以沿用，广播格式未改变。测试前在两个客户端各自的日志中确认本次启动时间、版本、所长和队员角色，切换集会所后要等身份稳定。
 
 ## 遇到 0x019751B0 启动错误
 
@@ -31,6 +37,11 @@
 | `waiting for ...`、`Steam matchmaking exports unavailable` | 还在等待 Steam 库、接口、用户或时间，每 5 秒重试 |
 | `host selected SOS`、`host published SOS` | 所长已选择 SOS，后者说明已请求 Steam 写入场次 |
 | `checking exact SOS room` | 队员已收到所长场次，正在查验 |
+| `SOS check - waiting for room callback` | 正在等 Steam 返回对应救援场次，若后续有 room matched 即已通过 |
+| `SOS check - room matched`、`eligibility passed` | 匹配到场次、通过本地资格预检 |
+| `waiting for window`、`closing menu` 或 `GUI list unavailable` | 正在等待窗口、尝试退出菜单或暂时无法读取界面列表 |
+| `refreshing after wait`、`room refreshed` | 菜单退出时原数据较旧，正在重新请求或已刷新 |
+| `SOS stopped - local check timeout` | 本地等待已到 10 秒。查看上一条 SOS check 定位卡点 |
 | `native SOS join queued` | 队员已提交加入请求，仍需等游戏确认 |
 | `follow outcome` | 后缀 04 已有任务或忙碌，05 过期，06 满员，07 失败，08 待命，09 无法核验或资格不符 |
 | `disabled - ...` | 检测到版本、接口冲突或运行异常，插件已停用 |

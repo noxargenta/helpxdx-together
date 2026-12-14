@@ -34,7 +34,8 @@ bool closeable(std::string_view name) {
 }
 }
 
-Menu menuState(Address manager) {
+Menu menuState(Address manager, MenuDetail* detail) {
+    if (detail) *detail = {};
     if (!manager) return Menu::Wait;
     const auto count = at<unsigned>(manager, 0x268);
     const auto cap = at<unsigned>(manager, 0x26C);
@@ -44,8 +45,16 @@ Menu menuState(Address manager) {
     for (unsigned i = 0; i < count; ++i) {
         const auto object = at<Address>(objects, i * sizeof(Address));
         const auto name = typeName(object);
-        if (name == "uGUICommonSaveLoad" || name == "uGUIQuestPrepare") return Menu::Wait;
-        if (closeable(name)) result = Menu::Back;
+        const bool protectedWindow = name == "uGUICommonSaveLoad" || name == "uGUIQuestPrepare";
+        if (!protectedWindow && !closeable(name)) continue;
+        // An allocated cUnit can remain in the list with Move and Draw both off.
+        // Keep protected windows blocking whenever their active bits are ambiguous.
+        const auto flags = at<unsigned>(object, 0x14);
+        const auto param = at<unsigned>(object, 0x0C);
+        if (!(flags & 3u) && !(param & 0xEu)) continue;
+        if (detail) *detail = {name, flags, param};
+        if (protectedWindow) return Menu::Wait;
+        result = Menu::Back;
     }
     return result;
 }

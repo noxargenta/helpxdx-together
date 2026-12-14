@@ -28,7 +28,12 @@ bool eligible(Address q, const QuestRecord& record);
 bool requestFailed(Address net, Address q, Ms now);
 bool requestPending() noexcept;
 enum class Menu { None, Back, Wait };
-Menu menuState(Address manager);
+struct MenuDetail {
+    std::string_view name{};
+    unsigned flags{};
+    unsigned param{};
+};
+Menu menuState(Address manager, MenuDetail* detail = nullptr);
 void requestBack() noexcept;
 void cancelBack() noexcept;
 void keyboardUpdated(Address keyboard);

@@ -50,14 +50,20 @@ bool checkSelection(Address q, const QuestRecord& record) {
     const auto data = row.data();
     const auto number = record.number();
     const auto type = fn<int (*)(std::uint32_t, int)>(questCategory)(number, 0);
-    if (type < 0 || type > 12) return false;
+    if (type < 0 || type > 12) {
+        log("eligibility - unknown category", static_cast<unsigned>(type));
+        return false;
+    }
     row.category = type;
     row.ui.fill(0);
     row.decoded.fill(0);
     fn<Address (*)(Address)>(initRecord)(data);
     fn<void (*)(Address, const QuestRecord*)>(unpackRecord)(data, &record);
     if (at<std::uint32_t>(data, 0x110) != number || at<Id>(data, 0x120) != record.start() ||
-        at<Byte>(data, 0x17C) != record.capacity()) return false;
+        at<Byte>(data, 0x17C) != record.capacity()) {
+        log("eligibility - native record mismatch");
+        return false;
+    }
     set(screen, 0x2914, 1);
     set(screen, 0x2918, 1);
     set(screen, 0x291C, 2);
@@ -74,15 +80,24 @@ bool checkSelection(Address q, const QuestRecord& record) {
     if (type == 2) {
         // The game stores an investigation as 30000 + its two-digit index.
         if (number < 30000 || number >= 30100 ||
-            !fn<Address (*)(Address, unsigned)>(getDefinition)(q, 30000)) return false;
+            !fn<Address (*)(Address, unsigned)>(getDefinition)(q, 30000)) {
+            log("eligibility - investigation definition unavailable");
+            return false;
+        }
         investigation = reinterpret_cast<Address>(row.investigation.data());
         fn<Address (*)(Address)>(investigationInit)(investigation);
         if (!fn<bool (*)(Address, int, Address)>(investigationFill)(screen, 0, investigation) ||
-            at<std::uint32_t>(investigation, 8) != number) return false;
+            at<std::uint32_t>(investigation, 8) != number) {
+            log("eligibility - investigation record mismatch");
+            return false;
+        }
     } else {
         if (type != 4 && type != 9) {
             row.def = fn<Address (*)(Address, unsigned)>(getDefinition)(q, number);
-            if (!row.def || at<std::uint32_t>(row.def, 0x30) != number) return false;
+            if (!row.def || at<std::uint32_t>(row.def, 0x30) != number) {
+                log("eligibility - local quest definition unavailable", number);
+                return false;
+            }
         }
         rank = fn<std::uint16_t (*)(unsigned)>(questRank)(number);
         set(screen, 0x3418, rank);
