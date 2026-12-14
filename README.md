@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/hood-cat-avatar.png" width="144" height="144" alt="helpxdx-together 浅紫底呆猫头像">
+</p>
+
 <h1 align="center">Helpxdx-together</h1>
 
 <p align="center"><strong>所长选一场救援，队友一起接取，各自确认出发。</strong></p>
