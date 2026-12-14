@@ -52,6 +52,9 @@ struct Lookup {
     Ms lastCheck{};
     Ms began{};
     unsigned tries{};
+    unsigned totalQueries{};
+    unsigned backRequests{};
+    unsigned initialBackCount{};
     bool allowed{};
     bool refreshing{};
     bool querySent{};
@@ -129,6 +132,7 @@ void request(Hunt hunt, Ms now) {
     lookup.requested = now;
     lookup.received = 0;
     ++lookup.tries;
+    ++lookup.totalQueries;
     lookup.querySent = steam.request(hunt.room);
     if (!lookup.querySent) log("Steam room query deferred");
 }
@@ -392,8 +396,17 @@ void update() {
             if (record && record->verify(target) == Check::Full) frame.check = Check::Full;
         }
     }
+    const bool inspecting = follower.stage() == Stage::Inspecting;
     const auto step = follower.update(frame);
     if (follower.stage() != Stage::Inspecting) cancelBack();
+    if (inspecting && follower.stage() != Stage::Inspecting) {
+        char summary[160]{};
+        std::snprintf(summary, sizeof(summary),
+            "SOS inspection finished - elapsed_ms=%llu queries=%u back_requests=%u back_pulses=%u",
+            static_cast<unsigned long long>(tick - lookup.began), lookup.totalQueries,
+            lookup.backRequests, backPulseCount() - lookup.initialBackCount);
+        log(summary);
+    }
     if (step.notice != Notice::None) {
         if (step.notice == Notice::Expired) {
             if (!frame.remote) log("SOS stopped - leader message missing");
@@ -409,10 +422,14 @@ void update() {
     case Action::Inspect:
         lookup = {};
         lookup.began = tick;
+        lookup.initialBackCount = backPulseCount();
         request(step.hunt, tick);
         log("checking exact SOS room");
         break;
-    case Action::CloseMenu: requestBack(); break;
+    case Action::CloseMenu:
+        ++lookup.backRequests;
+        requestBack();
+        break;
     case Action::Join: follower.submitted(confirm(party, step.hunt, net, q)); break;
     default: break;
     }

@@ -36,6 +36,7 @@ struct MenuDetail {
 Menu menuState(Address manager, MenuDetail* detail = nullptr);
 void requestBack() noexcept;
 void cancelBack() noexcept;
+unsigned backPulseCount() noexcept;
 void keyboardUpdated(Address keyboard);
 
 } // namespace together::mhw

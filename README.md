@@ -1,6 +1,8 @@
-# helpxdx-together 0.1.4-test
+# helpxdx-together 0.1.5-test
 
-适用于 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。本版调整右侧聊天栏的启动提示和开关提示，保留 0.1.3 的队员检查和 0.1.2 的 QuestLoader 兼容处理。已经通过离线模拟，尚未验证实机显示、接取和待命。
+适用于 Steam PC《怪物猎人：世界／冰原》15.23.00（421810）。本版修正普通菜单停止更新和绘制后仍反复触发返回键的问题，保留保存和任务待命窗口的保护。已通过离线模拟，尚未验证本版实机显示、联机接取和待命。
+
+更新后先看 `nativePC\plugins\helpxdx-together.log` 最后一次启动行，确认有 `helpxdx-together 0.1.5-test`。日志会追加，旧版记录会保留。首次联机复测时让队员在据点空闲、无任务、不开菜单，所长加入一场有足够空位的 SOS 后先等 15 秒再出发。
 
 ## 没看见启动提示时
 
@@ -47,6 +49,7 @@
 | `SOS check - room matched`、`eligibility passed` | 匹配到场次、通过本地资格预检 |
 | `waiting for window`、`closing menu` 或 `GUI list unavailable` | 正在等待窗口、尝试退出菜单或暂时无法读取界面列表 |
 | `refreshing after wait`、`room refreshed` | 菜单退出时原数据较旧，正在重新请求或已刷新 |
+| `SOS inspection finished` | `elapsed_ms` 为检查耗时，`queries` 为查询次数，`back_requests` 为尝试返回次数，`back_pulses` 为写入游戏键盘状态的次数。游戏是否实际关闭窗口需结合后续日志判断 |
 | `SOS stopped - local check timeout` | 本地等待已到 10 秒。查看上一条 SOS check 定位卡点 |
 | `native SOS join queued` | 队员已提交加入请求，仍需等游戏确认 |
 | `follow outcome` | 后缀 04 已有任务或忙碌，05 过期，06 满员，07 失败，08 待命，09 无法核验或资格不符 |

@@ -6,6 +6,7 @@
 namespace together::mhw {
 namespace {
 std::atomic<Ms> backUntil{};
+std::atomic<unsigned> backPulses{};
 
 std::string_view typeName(Address object) {
     if (!object) return {};
@@ -47,11 +48,13 @@ Menu menuState(Address manager, MenuDetail* detail) {
         const auto name = typeName(object);
         const bool protectedWindow = name == "uGUICommonSaveLoad" || name == "uGUIQuestPrepare";
         if (!protectedWindow && !closeable(name)) continue;
-        // An allocated cUnit can remain in the list with Move and Draw both off.
-        // Keep protected windows blocking whenever their active bits are ambiguous.
+        // UnitParam may outlive Move and Draw. It can veto an unsafe join,
+        // but by itself must never cause a back key press.
         const auto flags = at<unsigned>(object, 0x14);
         const auto param = at<unsigned>(object, 0x0C);
-        if (!(flags & 3u) && !(param & 0xEu)) continue;
+        const bool active = (flags & 3u) != 0;
+        const bool guard = protectedWindow && (param & 0xEu);
+        if (!active && !guard) continue;
         if (detail) *detail = {name, flags, param};
         if (protectedWindow) return Menu::Wait;
         result = Menu::Back;
@@ -64,6 +67,7 @@ void requestBack() noexcept {
 }
 
 void cancelBack() noexcept { backUntil.store(0); }
+unsigned backPulseCount() noexcept { return backPulses.load(); }
 
 void keyboardUpdated(Address keyboard) {
     // The game's keyboard scan has just finished. Pulse only the mapped back key
@@ -80,5 +84,6 @@ void keyboardUpdated(Address keyboard) {
         const auto p = word + offset;
         set(keyboard, p, at<unsigned>(keyboard, p) | bit);
     }
+    ++backPulses;
 }
 } // namespace together::mhw

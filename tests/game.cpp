@@ -532,6 +532,55 @@ void waitDiagnostics() {
     REQUIRE(joins == oldJoins && logged("leader message missing"));
 }
 
+void inactiveMenus() {
+    partyView = member;
+    step();
+    for (const char* type : {"uGUIStartMenu", "uGUIKitchen01", "uGUIEquipBox"}) {
+        resetHunter();
+        diagnostics.clear();
+        menu(type);
+        const auto before = joins;
+        announce(2);
+        step(100);
+        REQUIRE(joins == before);
+        set<unsigned>(keyboard, 0x178, 0);
+        keyboardUpdated(keyboard);
+        REQUIRE(at<unsigned>(keyboard, 0x178) == (1u << 27));
+        // The UI stopped moving and drawing, but the same object and UnitParam remain.
+        set(object, 0x14, 0u);
+        unsigned extraBacks{};
+        for (unsigned i = 0; i < 100 && joins == before; ++i) {
+            set<unsigned>(keyboard, 0x178, 0);
+            step(100);
+            keyboardUpdated(keyboard);
+            if (at<unsigned>(keyboard, 0x178)) ++extraBacks;
+        }
+        std::printf("%s extra backs=%u joins=%u timeout=%d\n", type, extraBacks,
+                    joins - before, logged("local check timeout"));
+        REQUIRE(extraBacks == 0);
+        REQUIRE(logged("elapsed_ms=200 queries=1 back_requests=1 back_pulses=1"));
+        dispatched(before + 1);
+        approvalReceived();
+        REQUIRE(!requestPending());
+    }
+    resetHunter();
+    for (const char* type : {"uGUIQuestPrepare", "uGUICommonSaveLoad"}) {
+        diagnostics.clear();
+        menu(type);
+        set(object, 0x14, 0u);
+        REQUIRE(menuState(manager) == Menu::Wait);
+        const auto before = joins;
+        announce(2);
+        for (unsigned i = 0; i < 100; ++i) {
+            step(100);
+            keyboardUpdated(keyboard);
+            REQUIRE(at<unsigned>(keyboard, 0x178) == 0);
+        }
+        REQUIRE(joins == before && !requestPending());
+        REQUIRE(logged("elapsed_ms=10000 queries=1 back_requests=0 back_pulses=0"));
+    }
+}
+
 void moreCategories() {
     for (auto example : {std::pair{2, 30017u}, {4, 40101u}, {9, 49101u}, {12, 10150u}}) {
         resetHunter();
@@ -673,6 +722,10 @@ Address simulatedFunction(Address rva) noexcept {
 int main(int argc, char** argv) {
     versionGuards();
     initialize();
+    if (argc == 2 && std::strcmp(argv[1], "inactive-menus") == 0) {
+        inactiveMenus();
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "early-off") == 0) {
         step();
         step(500);
