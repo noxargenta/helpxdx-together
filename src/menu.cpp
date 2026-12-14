@@ -9,6 +9,7 @@ namespace {
 SRWLOCK backLock = SRWLOCK_INIT;
 Ms backUntil{};
 Resident backContext{};
+MenuDetail backTarget{};
 std::atomic<unsigned> backPulses{};
 struct Observation {
     Resident candidate{};
@@ -57,6 +58,7 @@ struct MenuScan {
     Resident saves{};
     MenuDetail unknown{}, prepare{}, back{};
     unsigned rows{}, capacity{}, saveRows{}, prepareRows{}, duplicates{}, silent{};
+    unsigned closeableRows{}, closeableB8{};
     bool valid{}, overflow{};
 
     const char* reason() const {
@@ -70,6 +72,22 @@ struct MenuScan {
     }
 
     // Deduplicate by identity, not by RNO (several instances can have RNO 0).
+    const char* addPrepare(const MenuDetail& d) {
+        // Both idle clients had B/8/0. The leader's actual standby had 1B/8/0.
+        // A matching row is only a candidate until the pre-offer sample is checked.
+        if (d.flags != 0xB || d.param != 8 || d.rno != 0 ||
+            (saves.prepare && saves.prepare != d.object)) {
+            prepare = d;
+            return "blocking";
+        }
+        if (saves.prepare) {
+            ++duplicates;
+            return "duplicate";
+        }
+        saves.prepare = d.object;
+        return "idle_candidate";
+    }
+
     const char* addSave(Address object, const MenuDetail& d) {
         auto& windows = saves.windows;
         unsigned pos = 0;
@@ -115,10 +133,17 @@ MenuScan scanMenus(Address manager, const Hunt* report = nullptr) {
         const bool prepare = name == "uGUIQuestPrepare";
         if (!save && !prepare && !closeable(name)) continue;
         const MenuDetail d{name, at<unsigned>(object, 0x14), at<unsigned>(object, 0x0C),
-                           at<unsigned>(object, 8)};
+                           at<unsigned>(object, 8), object};
         if (!save && !prepare) {
             // UnitParam alone must never cause a Back key press.
-            if (d.flags & 3u) scan.back = d;
+            if (d.flags & 3u) {
+                scan.back = d;
+                ++scan.closeableRows;
+                if (d.flags == 0xB && d.param == 8 && !d.rno) ++scan.closeableB8;
+                if (report && scan.closeableRows <= 8)
+                    logHunt(*report, "closeable window %.*s flags=%X param=%X rno=%X",
+                            static_cast<int>(name.size()), name.data(), d.flags, d.param, d.rno);
+            }
             continue;
         }
         if (save) ++scan.saveRows;
@@ -128,8 +153,7 @@ MenuScan scanMenus(Address manager, const Hunt* report = nullptr) {
             ++scan.silent;
             state = "silent";
         } else if (prepare) {
-            scan.prepare = d;
-            state = "blocking";
+            state = scan.addPrepare(d);
         } else if (d.flags == 0xB && d.param == 8) {
             state = scan.addSave(object, d);
         } else {
@@ -200,20 +224,22 @@ void logObservation(Hunt hunt, Ms now, bool accepted) noexcept {
     const auto gap = observed.samples ? static_cast<long long>(now - observed.last) : -1LL;
     const bool metadata = candidate.stamp.size && candidate.stamp.modified;
     logHunt(hunt,
-        "save observation candidate=%d accepted=%d samples=%u stable_ms=%llu gap_ms=%lld metadata=%s rno=%X resident_count=%u reason=%s",
+        "save observation candidate=%d accepted=%d samples=%u stable_ms=%llu gap_ms=%lld metadata=%s rno=%X resident_count=%u reason=%s prepare_sample=%d",
         candidate.window != 0, accepted, observed.samples,
         static_cast<unsigned long long>(observed.last - observed.since), gap,
         !candidate.window ? "not_checked" : metadata ? "available" : "unavailable", candidate.rno,
-        candidate.count, observed.reason);
+        candidate.count, observed.reason, candidate.prepare != 0);
 }
 
 void logMenuSnapshot(Hunt hunt, Address manager) noexcept {
     const auto scan = scanMenus(manager, &hunt);
     logHunt(hunt, "menu snapshot gui_valid=%d rows=%u capacity=%u widget=%d save_rows=%u resident_count=%u "
-                  "duplicates=%u prepare_rows=%u silent=%u reason=%s truncated=%d",
+                  "duplicates=%u prepare_rows=%u silent=%u reason=%s truncated=%d "
+                  "prepare_candidate=%d closeable_rows=%u closeable_b8=%u",
             scan.valid, scan.rows, scan.capacity, scan.saves.widget != 0, scan.saveRows,
             scan.saves.count, scan.duplicates, scan.prepareRows, scan.silent, scan.reason(),
-            scan.saveRows + scan.prepareRows > 8);
+            scan.saveRows + scan.prepareRows > 8 || scan.closeableRows > 8,
+            scan.saves.prepare != 0, scan.closeableRows, scan.closeableB8);
 }
 
 Menu menuState(Address manager, MenuDetail* detail, const Resident* resident) {
@@ -237,6 +263,11 @@ Menu menuState(Address manager, MenuDetail* detail, const Resident* resident) {
             return wait({"save metadata changed", 0xB, 8, saves.rno});
     }
     if (!scan.prepare.name.empty()) return wait(scan.prepare);
+    if (resident && resident->window) {
+        if (saves.prepare != resident->prepare) return wait({"prepare object changed"});
+    } else if (saves.prepare) {
+        return wait({"uGUIQuestPrepare", 0xB, 8, 0});
+    }
     if (saves.count && (!resident || !resident->window))
         return wait({"uGUICommonSaveLoad", 0xB, 8, saves.rno});
     if (scan.back.name.empty()) return Menu::None;
@@ -244,9 +275,10 @@ Menu menuState(Address manager, MenuDetail* detail, const Resident* resident) {
     return Menu::Back;
 }
 
-void requestBack(const Resident& resident) noexcept {
+void requestBack(const Resident& resident, const MenuDetail& target) noexcept {
     AcquireSRWLockExclusive(&backLock);
     backContext = resident;
+    backTarget = target;
     backUntil = tickMs() + 120;
     ReleaseSRWLockExclusive(&backLock);
 }
@@ -264,11 +296,13 @@ void keyboardUpdated(Address keyboard) {
     AcquireSRWLockExclusive(&backLock);
     const auto deadline = backUntil;
     const auto context = backContext;
+    const auto target = backTarget;
     backUntil = 0;
     ReleaseSRWLockExclusive(&backLock);
     if (!deadline || deadline < tickMs() || !keyboard) return;
+    MenuDetail current{};
     if (!idle(singleton(network), singleton(quest)) ||
-        menuState(singleton(gui), nullptr, &context) != Menu::Back) return;
+        menuState(singleton(gui), &current, &context) != Menu::Back || current != target) return;
     const auto index = at<BYTE>(keyboard, 0x38 + 1); // Key.Escape
     if (!index) return;
     const auto bit = 1U << (index & 31);

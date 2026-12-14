@@ -32,6 +32,8 @@ struct MenuDetail {
     unsigned flags{};
     unsigned param{};
     unsigned rno{};
+    Address object{};
+    bool operator==(const MenuDetail&) const = default;
 };
 struct SaveStamp {
     Id modified{};
@@ -54,6 +56,8 @@ struct Resident {
     static constexpr unsigned limit = 4;
     unsigned count{};
     std::array<Window, limit> windows{};
+    // A single B/8/0 prepare object paired with the sampled save window set.
+    Address prepare{};
     bool operator==(const Resident&) const = default;
 };
 void observeMenus(Party party, Address hunter, Ms tick);
@@ -63,7 +67,7 @@ void logObservation(Hunt hunt, Ms now, bool accepted) noexcept;
 void logMenuSnapshot(Hunt hunt, Address manager) noexcept;
 bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident);
 Menu menuState(Address manager, MenuDetail* detail = nullptr, const Resident* resident = nullptr);
-void requestBack(const Resident& resident) noexcept;
+void requestBack(const Resident& resident, const MenuDetail& target) noexcept;
 void cancelBack() noexcept;
 unsigned backPulseCount() noexcept;
 void keyboardUpdated(Address keyboard);

@@ -737,8 +737,9 @@ void saveTransitions() {
         REQUIRE(menuState(manager, nullptr, &baseline) == Menu::Wait);
     }
     strcpy_s(reinterpret_cast<char*>(str), 80, "uGUIKitchen01");
-    REQUIRE(menuState(manager, nullptr, &baseline) == Menu::Back);
-    requestBack(baseline);
+    MenuDetail back{};
+    REQUIRE(menuState(manager, &back, &baseline) == Menu::Back);
+    requestBack(baseline, back);
     ++simulatedStamp.modified;
     keyboardUpdated(keyboard);
     REQUIRE(backPulseCount() == 0);
@@ -1069,6 +1070,262 @@ void multiWindow() {
     REQUIRE(logged("reason=too_many_save_windows") && joins == 1 && backPulseCount() == 0);
 }
 
+// Simulate the two simultaneously registered objects from the 0.1.9 reports.
+Address addWindow(unsigned slot, const char* type, unsigned flags = 0xBu, unsigned param = 8) {
+    const auto obj = object + slot * 0x300;
+    const auto table = base + 0x3218D08 + slot * 0x1000;
+    const auto getter = base + 0x10C58F0 + slot * 0x1000;
+    const auto dti = base + 0x4F8DC20 + slot * 0x1000;
+    const auto str = base + 0x3218CE0 + slot * 0x1000;
+    set(base, 0x9000 + slot * sizeof(Address), obj);
+    set(obj, 0, table);
+    set(obj, 8, 0u);
+    set(obj, 0x0C, param);
+    set(obj, 0x14, flags);
+    set(table, 0x20, getter);
+    set(getter, 0, 0x05058D48u);
+    set(getter, 3, static_cast<int>(dti - getter - 7));
+    set<BYTE>(getter, 7, 0xC3);
+    set(dti, 8, str);
+    strcpy_s(reinterpret_cast<char*>(str), 80, type);
+    return obj;
+}
+
+Address idlePair() {
+    partyView = member;
+    resetHunter();
+    broadcast.reset();
+    observeMenus({}, 0, clockMs);
+    diagnostics.clear();
+    set(manager, 0x268, 190u);
+    set(manager, 0x26C, 256u);
+    std::memset(reinterpret_cast<void*>(base + 0x9000), 0, 190 * sizeof(Address));
+    addWindow(0, "uGUICommonSaveLoad");
+    return addWindow(1, "uGUIQuestPrepare");
+}
+
+void idlePrepare() {
+    sos.number = 66845;
+    set(definition, 0x30, sos.number);
+    for (unsigned zone : {302u, 306u}) {
+        const auto before = joins;
+        set(singleton(area), 0xD328, zone);
+        auto prepare = idlePair();
+        REQUIRE(menuState(manager) == Menu::Wait);
+        for (int i = 0; i < 50; ++i) step(100);
+        const auto baseline = residentBeforeOffer();
+        REQUIRE(baseline.prepare == prepare && baseline.window == object);
+        command(Command::Status);
+        step();
+        REQUIRE(logged("stage=idle menu=clear") && logged("accepted=1"));
+        REQUIRE(logged("uGUIQuestPrepare flags=B param=8 rno=0 state=idle_candidate"));
+        REQUIRE(logged("prepare_sample=1") && logged("prepare_candidate=1"));
+        REQUIRE(messages.back().find("空闲") != std::string::npos);
+        announce(1);
+        freshRoom = false;
+        step(50);
+        freshRoom = true;
+        step(200);
+        REQUIRE(logged("stable idle prepare UI observed before offer"));
+        REQUIRE(logged("room members=1 capacity=4") && logged("eligibility passed"));
+        REQUIRE(logged("native SOS join queued") && !backPulseCount());
+        dispatched(before + 1);
+        set(prepare, 0x14, 0x1Bu);
+        REQUIRE(menuState(manager, nullptr, &baseline) == Menu::Wait);
+        approvalReceived();
+        REQUIRE(logged("result=standby") && !requestPending());
+        command(Command::Status);
+        step();
+        REQUIRE(messages.back().find("已有任务") != std::string::npos);
+        REQUIRE(logged("uGUIQuestPrepare flags=1B param=8 rno=0 state=blocking"));
+        announce(2);
+        step(250);
+        REQUIRE(joins == before + 1 && logged("result=busy"));
+        std::printf("area=%u 190 rows, B/8/0 pair, 250 ms callback, one simulated standby, active 1B blocked\n", zone);
+    }
+}
+
+void prepareTransitions() {
+    auto wait = [](int frames) {
+        for (int i = 0; i < frames; ++i) { step(100); keyboardUpdated(keyboard); }
+    };
+    for (int i = 0; i < 12; ++i) {
+        simulatedStamp = {7000, 100000};
+        const auto prepare = idlePair();
+        if (i == 0) set(prepare, 0x14, 0x1Bu);
+        if (i == 1) set(prepare, 8, 1u);
+        if (i == 2) set(prepare, 0x0C, 9u);
+        if (i == 3) addWindow(2, "uGUIQuestPrepare");
+        if (i == 4) simulatedStamp = {};
+        if (i == 5) set<Address>(base, 0x9008, 0);
+        wait(i == 6 ? 12 : 45);
+        const auto baseline = residentBeforeOffer();
+        REQUIRE((baseline.window != 0) == (i == 5 || i > 6));
+        if (i == 5) set(base, 0x9008, prepare);
+        freshRoom = false;
+        announce(1);
+        if (i == 7) set(prepare, 0x14, 0x1Bu);
+        if (i == 8) set<Address>(base, 0x9008, 0);
+        if (i == 9) {
+            addWindow(2, "uGUIQuestPrepare");
+            set<Address>(base, 0x9008, 0);
+        }
+        if (i == 10) ++simulatedStamp.modified;
+        if (i == 11) set(prepare, 8, 1u);
+        wait(2);
+        if (i > 6) {
+            set<Address>(base, 0x9010, 0);
+            set(base, 0x9008, prepare);
+            set(prepare, 8, 0u);
+            set(prepare, 0x14, 0xBu);
+            simulatedStamp = {7000, 100000};
+        }
+        freshRoom = true;
+        wait(99);
+        REQUIRE(!joins && !accepts && !backPulseCount() && !requestPending());
+        if (i == 10) REQUIRE(logged("save_changed=1"));
+        else if (i == 5 || i > 6) REQUIRE(logged("prepare_changed=1"));
+        REQUIRE(logged("local check timeout"));
+    }
+    const auto prepare = idlePair();
+    wait(45);
+    addWindow(2, "uGUIEquipBox", 3, 2);
+    announce(1);
+    step(100);
+    set(prepare, 0x14, 0x1Bu);
+    keyboardUpdated(keyboard);
+    wait(100);
+    REQUIRE(!backPulseCount() && !joins && logged("prepare state changed"));
+    idlePair();
+    wait(45);
+    addWindow(2, "uGUIKitchen01", 3, 2);
+    announce(1);
+    step(100);
+    set<Address>(base, 0x9010, 0);
+    addWindow(3, "uGUIEquipBox", 3, 2);
+    keyboardUpdated(keyboard);
+    REQUIRE(!backPulseCount());
+    wait(30);
+    REQUIRE(backPulseCount() == 3 && logged("waiting for manual close"));
+    REQUIRE(logged("closeable window uGUIKitchen01") && !joins);
+    set<Address>(base, 0x9018, 0);
+    wait(3);
+    dispatched(1);
+    REQUIRE(logged("room refreshed"));
+    approvalReceived();
+}
+
+void roomIdentity() {
+    auto cached = [](Hunt other) {
+        const Hunt original = sos;
+        sos = other;
+        fixture(2);
+        sos = original;
+    };
+    auto snapshot = [](const char* role, Hunt observed, const char* start) {
+        char line[128]{};
+        std::snprintf(line, sizeof(line), "%s room snapshot observed_sos=%08X start=%s",
+                      role, huntLabel(observed), start);
+        return logged(line);
+    };
+    auto count = [](std::string_view token) {
+        unsigned n = 0;
+        for (const auto& line : diagnostics) n += line.find(token) != std::string::npos;
+        return n;
+    };
+    // Host cache changes cannot replace the identity captured from the selected row.
+    step();
+    observeSelection(net, 0);
+    set(q, 0x54, 1u);
+    set(q, 0x4C, sos.number);
+    set<BYTE>(net, 0x549D5, 1);
+    fixture(2);
+    approvalReceived();
+    REQUIRE(broadcast && broadcast->hunt == sos && snapshot("host", sos, "match"));
+    const auto original = *broadcast;
+    auto other = sos;
+    ++other.started;
+    cached(other);
+    step(5000);
+    REQUIRE(broadcast && broadcast->sameEvent(original) && snapshot("host", other, "changed"));
+    blob.clear();
+    step(5000);
+    REQUIRE(broadcast && broadcast->sameEvent(original) && logged("host room snapshot missing"));
+    REQUIRE(requests == 0 && count("host room snapshot") == 3);
+    resetHunter();
+    step();
+    REQUIRE(!broadcast);
+    partyView = member;
+    step();
+
+    // Losing the start stamp after an eligibility check must invalidate both
+    // a queued back key and the previous qualification for the identical row.
+    diagnostics.clear();
+    menu("uGUIStartMenu");
+    announce(2);
+    step(100);
+    REQUIRE(validators == 1 && joins == 0 && logged("closing menu"));
+    other = sos;
+    ++other.started;
+    cached(other);
+    step(100);
+    keyboardUpdated(keyboard);
+    REQUIRE(backPulseCount() == 0 && snapshot("follower", other, "changed"));
+    menu("uGUIHudItemBase");
+    for (int i = 0; i < 32; ++i) step(100);
+    REQUIRE(requests == 4 && validators == 1 && joins == 0 && accepts == 0);
+    fixture(2);
+    step(100);
+    dispatched(1);
+    REQUIRE(snapshot("follower", sos, "match") && validators == 3);
+    REQUIRE(count("eligibility passed") == 2);
+    approvalReceived();
+    REQUIRE(logged("result=standby"));
+    resetHunter();
+
+    // Six bounded queries, with the last result retained for 1.5 seconds.
+    diagnostics.clear();
+    auto before = requests;
+    announce();
+    other = sos;
+    ++other.started;
+    cached(other);
+    for (int i = 1; i <= 75; ++i) {
+        step(100);
+        const unsigned expected = 1u + (i >= 9) + (i >= 18) + (i >= 32) + (i >= 46) + (i >= 60);
+        REQUIRE(requests == before + expected);
+    }
+    REQUIRE(logged("result=unavailable total_ms=7500") && count("follower room snapshot") == 6);
+    fixture();
+    step(100);
+    REQUIRE(joins == 1 && validators == 3 && accepts == 1);
+
+    // A different quest number never gets the extra start-time queries.
+    diagnostics.clear();
+    before = requests;
+    announce();
+    other = sos;
+    ++other.number;
+    cached(other);
+    for (int i = 0; i < 40; ++i) step(100);
+    REQUIRE(requests == before + 3 && logged("quest number changed"));
+    REQUIRE(logged("result=unavailable total_ms=3300") && joins == 1 && validators == 3);
+
+    diagnostics.clear();
+    before = requests;
+    announce();
+    other = sos;
+    other.started = 0;
+    cached(other);
+    step(100);
+    REQUIRE(snapshot("follower", other, "zero"));
+    broadcast.reset();
+    fixture();
+    for (int i = 0; i < 20; ++i) step(100);
+    REQUIRE(logged("leader message missing") && requests == before + 1);
+    REQUIRE(joins == 1 && accepts == 1 && validators == 3 && !requestPending());
+}
+
 void moreCategories() {
     for (auto example : {std::pair{2, 30017u}, {4, 40101u}, {9, 49101u}, {12, 10150u}}) {
         resetHunter();
@@ -1104,7 +1361,7 @@ bool Steam::fresh(Id room) const noexcept { return freshRoom && room == roomRead
 bool Steam::roomFailed(Id room) const noexcept { return failedRoom && room == roomRead; }
 bool Steam::request(Id room) const noexcept { roomRead = room; ++requests; return true; }
 std::string_view Steam::field(Id room, const char* key) const noexcept {
-    REQUIRE(room == roomRead);
+    REQUIRE(room == roomRead || (partyView.isHost() && onlineQuest && room == at<Id>(net, 0x53748)));
     return !std::strcmp(key,"BinarySize") ? std::string_view("253") : std::string_view(blob);
 }
 }
@@ -1215,6 +1472,9 @@ Address simulatedFunction(Address rva) noexcept {
 int main(int argc, char** argv) {
     versionGuards();
     initialize();
+    if (argc == 2 && std::strcmp(argv[1], "idle-prepare") == 0) { idlePrepare(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "prepare-transitions") == 0) { prepareTransitions(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "room-identity") == 0) { roomIdentity(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "changing-state") == 0) { changingState(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "transient") == 0) { transientChecks(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "multi-window") == 0) { multiWindow(); return 0; }
