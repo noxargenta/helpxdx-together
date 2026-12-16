@@ -67,10 +67,18 @@ void codec() {
     }
     CHECK(event.valid(member, 100));
     CHECK(!event.valid(host, 100));
-    CHECK(!event.valid(member, 98));
-    CHECK(!event.valid(member, 105));
+    // The two PCs need not agree on Steam time, even during a long standby.
+    Offer skewed = event;
+    skewed.pulse = 3700;
+    for (Seconds local : {98u, 1u, 0u, 86400u, 0xffffffffu}) {
+        CHECK(event.valid(member, local));
+        CHECK(skewed.valid(member, local));
+    }
     auto o = event;
-    o.pulse = 116;
+    o.issued = 0;
+    CHECK(!o.valid(member, 116));
+    o = event;
+    o.pulse = 99;
     CHECK(!o.valid(member, 116));
     o = event;
     o.owner++;
@@ -97,7 +105,8 @@ void leader() {
     auto c = l.update(host, 100, 1200, true, true, false);
     CHECK(c.send && decode(c.value.data()) == event);
     CHECK(!l.update(host, 100, 1250, true, true, false).send);
-    auto pulse = l.update(host, 101, 2100, true, true, false);
+    CHECK(!l.update(host, 200, 2199, true, true, false).send);
+    auto pulse = l.update(host, 100, 2200, true, true, false);
     CHECK(pulse.send && decode(pulse.value.data())->issued == 100);
     auto clear = l.update(host, 101, 2200, false, true, false);
     CHECK(clear.send && clear.value[0] == 0);
@@ -110,11 +119,50 @@ void leader() {
     CHECK(!l.update(host, 118, 18999, true, false, false).send && l.target() == sos);
     CHECK(!l.update(host, 119, 19000, true, false, false).send && l.target() == sos);
     auto late = l.update(host, 120, 20000, true, true, false);
-    CHECK(late.send && decode(late.value.data())->issued == 120);
-    CHECK(l.update(host, 135, 35000, true, true, false).send && !l.target().valid());
+    const auto first = decode(late.value.data());
+    CHECK(late.send && first && first->issued == 120);
+    auto held = l.update(host, 135, 35000, true, true, false);
+    const auto ongoing = decode(held.value.data());
+    CHECK(held.send && ongoing && l.publishing());
+    CHECK(ongoing->sameEvent(*first) && ongoing->pulse == 135);
+    clear = l.update(host, 0, 35100, true, false, false);
+    CHECK(clear.send && !clear.value[0] && !l.target().valid());
     l.selected(host, sos, 36000);
-    CHECK(!l.update(host, 165, 65999, true, false, false).send && l.target() == sos);
-    CHECK(!l.update(host, 166, 66000, true, true, false).send && !l.target().valid());
+    CHECK(!l.update(host, 165, 76000, true, false, false).send && l.target() == sos);
+    CHECK(l.update(host, 166, 77000, true, true, false).send && l.publishing());
+}
+
+void independentClocks() {
+    Leader leader;
+    Team team;
+    Seconds previousId{};
+    Ms tick = 1000;
+    for (Seconds server : {0u, 100u, 100u, 80u, 0u}) {
+        leader.selected(host, sos, tick);
+        auto first = leader.update(host, server, tick, true, true, false);
+        team.f.remote = decode(first.value.data());
+        CHECK(first.send && team.f.remote && team.f.remote->issued > previousId);
+        previousId = team.f.remote->issued;
+        team.f.now = 98; // V1.0.1 failed here when the host reported 100.
+        team.inspect();
+        tick += 3600000;
+        auto later = leader.update(host, 0, tick, true, true, false);
+        team.f.remote = decode(later.value.data());
+        CHECK(later.send && team.f.remote && team.f.remote->issued == previousId);
+        CHECK(team.f.remote->pulse > previousId);
+        team.f.now = 0;
+        team.f.tick += 9999;
+        team.f.check = Check::Ready;
+        CHECK(team.next().action == Action::Join);
+        team.follow.submitted(true);
+        team.f.joined = true;
+        CHECK(team.next().notice == Notice::Joined);
+        team.f.joined = false;
+        CHECK(team.next().decision == OfferDecision::AlreadyHandled);
+        auto clear = leader.update(host, server, ++tick, true, true, true);
+        CHECK(clear.send && !clear.value[0] && !leader.publishing());
+        // The follower may miss the empty frame between two selections.
+    }
 }
 
 void follower() {
@@ -306,10 +354,11 @@ void edgeCases() {
     cancelled.f.remote.reset();
     cancelled.f.check = Check::Ready;
     CHECK(cancelled.next().notice == Notice::Expired);
-    Team stale;
-    stale.inspect();
-    stale.f.now += 5;
-    CHECK(stale.next().notice == Notice::Expired);
+    Team clockJump;
+    clockJump.inspect();
+    clockJump.f.now += 3600;
+    clockJump.f.check = Check::Ready;
+    CHECK(clockJump.next().action == Action::Join);
     Team failed;
     failed.inspect();
     failed.f.check = Check::Ready;
@@ -358,7 +407,7 @@ void group() {
         if (i < 2) CHECK(action.action == Action::Inspect && action.hunt == sos);
         else CHECK(action.notice == Notice::Busy);
     }
-    for (unsigned second = 100; second <= 115; ++second) {
+    for (unsigned second = 100; second <= 175; ++second) {
         auto change = leader.update(host, second, Ms{second} * 1000, true, true, false);
         if (change.send) msg = decode(change.value.data());
         for (unsigned i = 0; i < 3; ++i) {
@@ -379,7 +428,9 @@ void group() {
         }
     }
     CHECK(attempts[0] == 1 && attempts[1] == 1 && attempts[2] == 0);
-    CHECK(!msg && !leader.target().valid());
+    CHECK(msg && msg->sameEvent(event) && leader.target() == sos);
+    auto clear = leader.update(host, 176, 176000, true, false, false);
+    CHECK(clear.send && !clear.value[0] && !leader.target().valid());
     Follower late;
     auto stale = frame(0, 100, event);
     CHECK(late.update(stale).action == Action::None);
@@ -450,6 +501,7 @@ int main() {
     commands();
     codec();
     leader();
+    independentClocks();
     follower();
     repeatedOffers();
     edgeCases();

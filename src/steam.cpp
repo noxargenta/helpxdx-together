@@ -86,31 +86,30 @@ bool Steam::connect() noexcept {
         !bind(lib, userId_, "SteamAPI_ISteamUser_GetSteamID") ||
         !bind(lib, owner_, "SteamAPI_ISteamMatchmaking_GetLobbyOwner") ||
         !bind(lib, count_, "SteamAPI_ISteamMatchmaking_GetNumLobbyMembers") ||
-        !bind(lib, time_, "SteamAPI_ISteamUtils_GetServerRealTime") ||
         !bind(lib, getMember_, "SteamAPI_ISteamMatchmaking_GetLobbyMemberData") ||
         !bind(lib, setMember_, "SteamAPI_ISteamMatchmaking_SetLobbyMemberData") ||
         !bind(lib, request_, "SteamAPI_ISteamMatchmaking_RequestLobbyData") ||
         !bind(lib, data_, "SteamAPI_ISteamMatchmaking_GetLobbyData")) return false;
     state_ = State::NoUser;
     if (!currentUser()) return false;
+    // The clock only seeds the host's HX1 serial for older clients.
+    bind(lib, time_, "SteamAPI_ISteamUtils_GetServerRealTime");
 
     // Use the game's Steamworks interface contexts with the same SDK version
     // selected by the game. Some distributions only expose versioned getters.
     state_ = State::NoInterfaces;
     if (bind(lib, context, "SteamInternal_ContextInit") && mhw::base) {
         user_ = getContext(context, mhw::steamUserContext);
-        utils_ = getContext(context, mhw::steamUtilsContext);
+        if (time_) utils_ = getContext(context, mhw::steamUtilsContext);
         mm_ = getContext(context, mhw::steamMatchmakingContext);
     }
     if (!user_ && (bind(lib, getUser, "SteamAPI_SteamUser_v021") ||
                    bind(lib, getUser, "SteamAPI_SteamUser_v020"))) user_ = getUser();
-    if (!utils_ && (bind(lib, getUtils, "SteamAPI_SteamUtils_v010") ||
+    if (time_ && !utils_ && (bind(lib, getUtils, "SteamAPI_SteamUtils_v010") ||
                     bind(lib, getUtils, "SteamAPI_SteamUtils_v009"))) utils_ = getUtils();
     if (!mm_ && bind(lib, getMatchmaking, "SteamAPI_SteamMatchmaking_v009"))
         mm_ = getMatchmaking();
-    if (!mm_ || !utils_ || !user_) return false;
-    state_ = State::NoTime;
-    if (!now()) return false;
+    if (!mm_ || !user_) return false;
     state_ = State::NoIdentity;
     if (!userId_(user_)) return false;
     if (!registered) {
@@ -128,7 +127,9 @@ Party Steam::party(Id hall) const noexcept {
 }
 
 Seconds Steam::now() const noexcept {
-    return utils_ ? time_(utils_) : 0;
+    if (!utils_ || !time_) return 0;
+    __try { return time_(utils_); }
+    __except (mhw::onFault(GetExceptionCode())) { return 0; }
 }
 
 std::optional<Offer> Steam::read(const Party& p) const noexcept {

@@ -1,0 +1,70 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>helpxdx-together • Idle Cat</title>
+  <defs>
+    <linearGradient id="milk" x2="0" y2="1">
+      <stop stop-color="#fffefa"/><stop offset=".8" stop-color="#fff8e8"/><stop offset="1" stop-color="#ffdeaf"/>
+    </linearGradient>
+    <linearGradient id="cloth" x2=".18" y2="1">
+      <stop stop-color="#bb9afb"/><stop offset="1" stop-color="#7948df"/>
+    </linearGradient>
+    <linearGradient id="sun" x2=".1" y2="1">
+      <stop stop-color="#fff390"/><stop offset=".55" stop-color="#ffca4e"/><stop offset="1" stop-color="#ff942f"/>
+    </linearGradient>
+    <path id="head" d="M65 223C52 191 61 120 84 92Q98 75 123 91Q152 107 182 140Q216 130 243 131Q221 112 237 107Q258 102 276 131Q300 134 329 142Q355 112 397 93Q421 84 428 111Q445 165 435 223C459 256 468 294 456 327Q449 351 431 365C388 402 306 410 247 409C166 408 86 393 59 351C38 318 37 268 65 223Z"/>
+    <clipPath id="shape"><use xlink:href="#head"/></clipPath>
+  </defs>
+  <g stroke="#352334" stroke-width="14" stroke-linejoin="round" stroke-linecap="round">
+    <g fill="url(#sun)" stroke-width="9">
+      <path d="M264 16Q270 48 300 54Q270 62 264 93Q257 62 228 54Q257 48 264 16Z"/>
+      <path d="M189 44Q194 63 210 67Q194 72 189 90Q184 72 168 67Q184 63 189 44Z"/>
+      <path d="M336 22Q340 40 356 44Q340 49 336 65Q332 49 316 44Q332 40 336 22Z"/>
+    </g>
+    <path fill="#7243cc" d="M337 379Q392 329 466 358Q456 378 436 386L463 404Q405 430 346 412Z"/>
+    <path fill="url(#cloth)" d="M341 369Q425 365 440 459L401 443L385 475Q349 455 341 369Z"/>
+    <path fill="url(#cloth)" d="M110 330Q79 374 98 421Q131 459 242 468Q346 469 394 414Q410 378 382 329Z"/>
+    <path d="M146 400Q223 452 345 406" fill="none" stroke="#643ab9" stroke-width="12"/>
+    <g transform="rotate(-9 250 275)">
+      <use xlink:href="#head" fill="url(#milk)" stroke="none"/>
+      <g clip-path="url(#shape)" stroke="none">
+        <path fill="#ffb469" d="M25 243Q97 241 171 202Q223 180 253 113L77 33Z"/>
+        <path fill="#ed8744" d="M164 111Q186 137 171 173Q160 187 157 149L144 142ZM197 122Q211 164 193 166Q182 160 180 126Z"/>
+        <path fill="#ffdfb9" d="M370 156Q404 126 412 130Q440 179 418 223Z"/>
+        <path fill="#fff5df" d="M80 385Q55 342 52 302Q93 390 257 389Q409 385 459 306L453 396L203 430Z"/>
+      </g>
+      <path fill="#ff9189" stroke="#d67760" stroke-width="7" d="M96 185Q90 153 105 120Q121 124 146 158Q120 166 96 185Z"/>
+      <path fill="#ffaba8" stroke="#eb936f" stroke-width="7" d="M363 160Q379 142 402 131Q414 155 407 192Q390 173 363 160Z"/>
+      <use xlink:href="#head" fill="none"/>
+      <g stroke-width="10">
+        <path d="M79 276L26 259M80 303L26 318M426 276L477 258M424 302L477 317"/>
+      </g>
+      <g stroke="none" fill="#ffaba3">
+        <ellipse cx="129" cy="304" rx="31" ry="15"/>
+        <ellipse cx="369" cy="304" rx="31" ry="15"/>
+      </g>
+      <g fill="none" stroke="#f17e7f" stroke-width="5">
+        <path d="M125 299L120 307M138 299L133 307M365 299L360 307M378 299L373 307"/>
+      </g>
+      <g stroke="none" fill="#30202e">
+        <ellipse cx="149" cy="263" rx="18" ry="21"/>
+        <ellipse cx="352" cy="263" rx="18" ry="21"/>
+        <circle fill="white" cx="143" cy="256" r="5.5"/>
+        <circle fill="white" cx="346" cy="256" r="5.5"/>
+      </g>
+      <path fill="#ef7c76" stroke="none" d="M236 278Q250 273 264 278Q264 286 250 292Q236 286 236 278Z"/>
+      <path fill="#ff8290" stroke-width="10" d="M230 306L270 306L270 328C270 357 230 357 230 328Z"/>
+      <path fill="none" stroke="#da4d64" stroke-width="5" d="M251 306V324"/>
+      <path fill="#fffae9" stroke-width="11" d="M211 294Q218 319 250 301Q282 319 289 294"/>
+    </g>
+    <g transform="translate(237 449) rotate(8)" stroke-width="10">
+      <circle r="32" fill="url(#sun)"/>
+      <path d="M-20 -10Q-15 -21 -7 -20" stroke="#fffee2" stroke-width="6" fill="none"/>
+      <circle cy="7" r="8" stroke="none" fill="#352334"/>
+      <path d="M0 9V30" stroke-width="7"/>
+    </g>
+    <g fill="url(#milk)" stroke-width="13">
+      <path d="M69 450C64 413 85 391 116 394C150 395 170 422 164 455C160 486 73 485 69 450Z"/>
+      <path d="M319 451C313 420 333 392 366 391C396 390 419 413 414 449C409 483 326 485 319 451Z"/>
+    </g>
+    <path fill="none" stroke-width="8" d="M99 471Q94 460 98 448M129 473Q125 461 128 450M352 472Q348 462 351 449M382 472Q386 460 382 447"/>
+  </g>
+</svg>

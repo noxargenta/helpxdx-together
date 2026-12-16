@@ -37,7 +37,7 @@ Id me{}, owner = host.owner;
 std::string data;
 std::string metadata;
 Id requested{};
-bool available = true, failContext{};
+bool available = true, failContext{}, failClock{};
 int user, utils, matchmaking;
 unsigned contextCalls{}, getterCalls{};
 void* userPtr{&user};
@@ -60,7 +60,7 @@ FLAT void** SteamInternal_ContextInit(void* descriptor) {
     return &mmPtr;
 }
 FLAT void* SteamAPI_SteamUser_v020() { ++getterCalls; return &user; }
-FLAT void* SteamAPI_SteamUtils_v009() { return &utils; }
+FLAT void* SteamAPI_SteamUtils_v009() { return utilsPtr; }
 FLAT void* SteamAPI_SteamMatchmaking_v009() { return &matchmaking; }
 FLAT void SteamAPI_RegisterCallback(void* p, int type) {
     listener = static_cast<EventSink*>(p);
@@ -80,6 +80,7 @@ FLAT int SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(void* p, Id hall) {
 }
 FLAT Seconds SteamAPI_ISteamUtils_GetServerRealTime(void* p) {
     CHECK(p == &utils);
+    if (failClock) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
     return now;
 }
 FLAT const char* SteamAPI_ISteamMatchmaking_GetLobbyMemberData(void* p, Id hall, Id member, const char* key) {
@@ -108,11 +109,13 @@ int main() {
     Steam steam;
     CHECK(!steam.connect() && steam.state() == Steam::State::NoUser);
     handle = 1;
-    CHECK(!steam.connect() && steam.state() == Steam::State::NoTime);
-    now = 110;
     CHECK(!steam.connect() && steam.state() == Steam::State::NoIdentity);
     me = owner;
-    CHECK(steam.connect());
+    CHECK(steam.connect() && !steam.now() && steam.party(host.hall) == host);
+    utilsPtr = nullptr;
+    CHECK(steam.connect() && !steam.now() && steam.write(host, encode(notice)));
+    utilsPtr = &utils;
+    now = 110;
     CHECK(steam.state() == Steam::State::Ready && getterCalls == 3);
     std::vector<unsigned char> memory(mhw::steamMatchmakingContext + 0x40);
     mhw::base = reinterpret_cast<mhw::Address>(memory.data());
@@ -121,6 +124,10 @@ int main() {
     mhw::set(mhw::base, mhw::steamMatchmakingContext, mhw::base + 0x623860);
     CHECK(steam.connect() && subscriptions == 1);
     CHECK(contextCalls == 3 && getterCalls == 3);
+    failClock = true;
+    CHECK(!steam.now() && steam.party(host.hall) == host);
+    CHECK(steam.write(host, encode(notice)));
+    failClock = false;
     mhw::set<mhw::Address>(mhw::base, mhw::steamUserContext, 0);
     CHECK(steam.connect() && subscriptions == 1);
     CHECK(contextCalls == 5 && getterCalls == 4);

@@ -12,6 +12,7 @@ using Ms = std::uint64_t;
 using Seconds = std::uint32_t;
 
 enum class Command { Other, On, Off, Status, Cancel, Reset };
+inline constexpr Ms lookupTimeout = 10000;
 inline constexpr Ms joinTimeout = 30000;
 Command parseCommand(std::string_view text) noexcept;
 
@@ -36,9 +37,10 @@ struct Offer {
     Id hall{};
     Id owner{};
     Hunt hunt{};
+    // HX1 fields are ordered by the host only. A receiver needs no clock.
     Seconds issued{};
     Seconds pulse{};
-    bool valid(const Party& party, Seconds now) const noexcept;
+    bool valid(const Party& party, Seconds = 0) const noexcept;
     bool sameTarget(const Offer& other) const noexcept;
     bool sameEvent(const Offer& other) const noexcept;
     bool operator==(const Offer&) const = default;
@@ -90,6 +92,10 @@ public:
     Notice command(Command cmd) noexcept;
     Step update(const Frame& frame) noexcept;
     void submitted(bool ok) noexcept;
+    // Only before any game request or listener has been installed.
+    void deferSubmission() noexcept {
+        if (stage_ == Stage::Submitted && !rejected_) stage_ = Stage::Inspecting;
+    }
 private:
     Offer* previous(const Offer& offer) noexcept;
     void consume(const Offer& offer) noexcept;
@@ -117,7 +123,7 @@ public:
     };
     Change update(const Party& party, Seconds now, Ms tick, bool enabled,
                   bool inTarget, bool cancelled, Id verifiedStart = 0) noexcept;
-    bool publishing() const noexcept { return issued_ != 0; }
+    bool publishing() const noexcept { return published_.valid(); }
     Hunt target() const noexcept { return publishing() ? published_ : selection_; }
     bool matchesSelection(Hunt hunt) const noexcept {
         return hunt == selection_ || (publishing() && hunt == published_);
@@ -126,9 +132,8 @@ private:
     Party party_{};
     Hunt selection_{};
     Hunt published_{};
-    Ms since_{};
-    Seconds issued_{};
-    Seconds lastPulse_{};
+    Ms publishedAt_{}, lastSent_{};
+    Seconds issued_{}; // Keep the most recent serial across clears.
 };
 
 } // namespace together

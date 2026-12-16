@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>helpxdx-together | Hood Cat</title>
+  <path d="M58 161C53 115 56 48 78 41C98 34 149 67 176 88Q257 64 336 88C370 62 414 35 434 41C456 48 459 115 454 161C479 200 492 240 492 287C492 416 394 476 256 476S20 416 20 287C20 240 33 200 58 161Z" fill="#7778de" stroke="#292440" stroke-width="14" stroke-linejoin="round"/>
+  <path d="M92 132Q88 103 95 80Q114 86 139 106Q113 115 92 132ZM420 132Q424 103 417 80Q398 86 373 106Q399 115 420 132Z" fill="#c7bbff"/>
+  <path d="M256 129C164 129 73 218 73 307C73 388 151 430 256 430S439 388 439 307C439 218 348 129 256 129Z" fill="#fff1ce" stroke="#292440" stroke-width="12"/>
+  <g fill="#fffef8" stroke="#241e2a" stroke-width="11">
+    <circle cx="193" cy="270" r="40"/>
+    <circle cx="319" cy="270" r="40"/>
+  </g>
+  <g fill="#241e2a">
+    <circle cx="200" cy="262" r="30"/>
+    <circle cx="312" cy="262" r="30"/>
+  </g>
+  <path d="M218 301C202 335 253 358 256 319C259 358 310 335 294 301" fill="none" stroke="#241e2a" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,6 +1,7 @@
 #include "game.hpp"
 #include "diagnostics.hpp"
 #include "readiness.hpp"
+#include "issues.hpp"
 
 #include <array>
 #include <atomic>
@@ -15,6 +16,10 @@ Follower follower;
 Leader leader;
 Ms selectedAt{};
 Ms hostLastReport{};
+unsigned hostDeparture{}, hostCancel{};
+Party publishedBy{};
+bool needsClear{}, writeFailed{};
+Ms nextClear{};
 std::optional<Offer> lastOffer;
 
 struct Event {
@@ -23,6 +28,7 @@ struct Event {
     Hunt hunt{};
     unsigned statusId{};
     Ms receivedAt{};
+    unsigned departures{}, cancellations{};
 };
 std::atomic<unsigned> statusCounter{};
 
@@ -56,6 +62,8 @@ struct Inbox {
 
 struct Lookup {
     Hunt hunt{};
+    Issue issue{};
+    unsigned event{};
     Ms lastProgress{};
     Ms requested{};
     Ms received{};
@@ -79,6 +87,9 @@ struct Lookup {
     bool saveChanged{};
     bool prepareChanged{};
     bool attempted{};
+    bool refused{};
+    bool waitingForScreen{};
+    bool loggedNativeTable{};
     bool deferred{}, delayed{};
     Ms lastGuard{};
     char lastReason[176]{};
@@ -86,11 +97,6 @@ struct Lookup {
 } lookup;
 
 void traceCheck(const char* reason, const MenuDetail* detail = nullptr) {
-    if constexpr (!verboseTrace) {
-        if (std::strcmp(lookup.lastReason, reason) != 0)
-            std::snprintf(lookup.lastReason, sizeof(lookup.lastReason), "%s", reason);
-        return;
-    }
     char text[176]{};
     if (detail && !detail->name.empty()) {
         std::snprintf(text, sizeof(text), "SOS check - %s %.*s flags=%X param=%X rno=%X", reason,
@@ -156,42 +162,61 @@ bool formatJoined(char* text, std::size_t size, unsigned number) noexcept {
 }
 
 const char* restrictions() noexcept {
-    if (!features.frames) return "主循环不可用，当前仅提供诊断。";
-    if (!features.host && !features.follow) return "带队和跟随暂不可用，请查看日志。";
-    if (!features.follow) return "可带队，自动跟随受限。";
-    if (!features.host) return "可跟随，所长带队受限。";
+    if (!features.frames) return "[HX801] 主循环不可用，当前仅提供诊断。";
+    if (!features.host && !features.follow) return "[HX802] 带队接口不可用。[HX412] 跟随接口不可用。";
+    if (!features.follow) return "[HX412] 自动跟随接口不可用。";
+    if (!features.host) return "[HX802] 所长带队接口不可用。";
     return "";
 }
 
-void message(Notice n, Hunt hunt = {}) {
-    const auto channelManager = localChat();
+Issue noticeIssue(Notice n) {
+    switch (n) {
+    case Notice::Full: return issues::Full;
+    case Notice::JoinDelayed: case Notice::ResetAvailable: return issues::SlowJoin;
+    case Notice::ResetRefused: return issues::ResetRefused;
+    case Notice::ResetUnconfirmed: return issues::ResetUnconfirmed;
+    case Notice::Residual: return issues::Residual;
+    case Notice::CancelUnconfirmed: return issues::CancelUnconfirmed;
+    case Notice::CancelRefused: return issues::CancelRefused;
+    case Notice::PanelMissing: {
+        const auto issue = nativeIssue(nativeFailure());
+        return issue ? issue : issues::PanelNotVisible;
+    }
+    default: return {};
+    }
+}
+
+void showIssue(Hunt hunt, Issue issue, const char* hint = "") {
+    char text[368]{};
+    std::snprintf(text, sizeof(text), "[helpxdx-together] [%s] %s%s", issue.code, issue.text, hint);
+    logHunt(hunt, "local notice code=%s reason=%s", issue.code, issue.reason);
+    purpleMessage(localChat(), text);
+}
+
+void message(Notice n, Hunt hunt = {}, Issue issue = {}) {
     if (n == Notice::None) return;
+    if (!issue) issue = noticeIssue(n);
+    if (issue) {
+        const char* hint = "";
+        if (features.commands && n == Notice::ResetAvailable)
+            hint = "如要放弃本次请求，请输入 /helpxdx reset。";
+        if (n == Notice::PanelMissing)
+            hint = features.commands && canOfferCancel() ? "如需取消本次跟随，请输入 /helpxdx cancel。" :
+                   "请查看原版任务状态。";
+        showIssue(hunt, issue, hint);
+        return;
+    }
+    const auto channelManager = localChat();
     char text[368]{};
     const char* body{};
     switch (n) {
     case Notice::Boot: case Notice::On: break;
     case Notice::Off: body = "自动跟随已关闭，输入 /helpxdx on 开启。"; break;
-    case Notice::Busy: body = "已有任务或当前无法接取，已跳过本次救援。"; break;
-    case Notice::Expired: body = "所长已取消或本次跟随已过期。"; break;
-    case Notice::Full: body = "跟随失败，救援任务人数已满。"; break;
-    case Notice::Unavailable: body = "跟随失败，无法核实救援场次或不满足参加条件。"; break;
-    case Notice::Failed: body = "跟随失败，请查看游戏的任务状态。"; break;
-    case Notice::JoinDelayed: body = "进房超过 30 秒，仍在等待确认。未自动取消，可输入 /helpxdx status 查看。"; break;
-    case Notice::ResetAvailable: body = "进房超过 30 秒。如要放弃本次请求，请输入 /helpxdx reset。"; break;
     case Notice::ResetRequested: body = "已请求游戏取消本次未进房的跟随，等待确认。"; break;
     case Notice::ResetDone: body = "已确认上次跟随请求清除，可以跟随下一场。"; break;
     case Notice::ResetIdle: body = "已重置插件的查房状态，未改动游戏任务。"; break;
-    case Notice::ResetRefused: body = "未能确认可重置的跟随请求，未取消任务。请查看 /helpxdx status。"; break;
-    case Notice::ResetUnconfirmed: body = "未确认请求已清除，请查看原版任务状态和 /helpxdx status。"; break;
-    case Notice::Residual: body = "上次进房请求尚未结束，已跳过本次救援。"; break;
-    case Notice::PanelMissing:
-        body = canOfferCancel() ? "已加入救援房，待命面板未确认。如需取消本次跟随，请输入 /helpxdx cancel。" :
-            "待命面板和接取回调未确认，请输入 /helpxdx status 检查。";
-        break;
     case Notice::CancelRequested: body = "已向游戏请求取消本次跟随，等待确认。"; break;
     case Notice::Cancelled: body = "本次跟随任务已取消。"; break;
-    case Notice::CancelUnconfirmed: body = "未确认任务已取消，请查看任务状态并输入 /helpxdx status。"; break;
-    case Notice::CancelRefused: body = "当前无法安全取消本次跟随，请查看任务状态或使用原版取消。"; break;
     case Notice::Joined:
         if (!channelManager || !formatJoined(text, sizeof(text), hunt.number))
             body = "已跟随所长接取救援任务，请自行确认出发。";
@@ -200,7 +225,7 @@ void message(Notice n, Hunt hunt = {}) {
     }
     if (n == Notice::Boot || n == Notice::On) {
         const char* hint = features.commands ? (n == Notice::Boot ? "，输入 /helpxdx off 关闭。" : "。") :
-            "，聊天指令不可用，请查看日志。";
+            "。[HX803] 聊天指令不可用，请查看日志。";
         std::snprintf(text, sizeof(text), "[helpxdx-together] %s%s已开启%s%s",
             n == Notice::Boot ? TOGETHER_VERSION " " : "",
             features.follow ? "自动跟随" : "插件", hint, restrictions());
@@ -248,6 +273,7 @@ void showStatus(const Party& party, Address net, Address q, Address manager, Ms 
     const bool accepted = baseline.window && baseline.party == party;
     const auto state = menuState(manager, nullptr, accepted ? &baseline : nullptr);
     const auto windows = observeQuestUi(manager);
+    logSelection({}, "status", findSelection(manager));
     const char* info = !party.valid() ? "等待集会所确认" :
         !s.town ? "不在据点" :
         s.questRoom && s.hasQuest() && windows.prepareActive() ? "已有任务，待命面板已激活" :
@@ -286,12 +312,18 @@ void showStatus(const Party& party, Address net, Address q, Address manager, Ms 
 std::optional<QuestRecord> readTarget(Id room, bool diagnose = false) {
     const auto size = steam.field(room, "BinarySize");
     if (size != "253") {
-        if (diagnose) traceCheck(size.empty() ? "missing BinarySize" : "unexpected BinarySize");
+        if (diagnose) {
+            lookup.issue = size.empty() ? issues::SizeMissing : issues::SizeInvalid;
+            traceCheck(size.empty() ? "missing BinarySize" : "unexpected BinarySize");
+        }
         return {};
     }
     const auto binary = steam.field(room, "BinaryData");
     const auto record = parseRecord("253", binary);
-    if (diagnose && !record) traceCheck(binary.empty() ? "missing BinaryData" : "invalid BinaryData");
+    if (diagnose && !record) {
+        lookup.issue = binary.empty() ? issues::DataMissing : issues::DataInvalid;
+        traceCheck(binary.empty() ? "missing BinaryData" : "invalid BinaryData");
+    }
     return record;
 }
 
@@ -308,14 +340,31 @@ void roomSnapshot(const char* role, Hunt target, const std::optional<QuestRecord
             observed.number, record->members(), record->capacity());
 }
 
-void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancelled) {
+// Only clear metadata that this player previously published. Steam::write
+// rechecks the current hall and local identity before writing, even on exit.
+void clearBroadcast(Ms tick) {
+    if (!publishedBy.valid() || tick < nextClear) return;
+    if (steam.write(publishedBy, {})) {
+        log("host cleared SOS");
+        publishedBy = {};
+        needsClear = false;
+        nextClear = 0;
+    } else {
+        if (!needsClear) log("host clear deferred - member data unavailable");
+        needsClear = true;
+        nextClear = tick + 1000;
+    }
+}
+
+void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancelled,
+             const char* stopped = nullptr) {
     const auto hunt = leader.target();
     if (!hunt.valid()) return;
     // standby() has confirmed the selected quest number and exact room. Read
     // that room only, without starting a Steam query or delaying the broadcast.
     std::optional<QuestRecord> firstRoom;
     Id verifiedStart{};
-    if (joined && !cancelled && !leader.publishing() && party.isHost() && follower.enabled() && now) {
+    if (joined && !cancelled && !leader.publishing() && party.isHost() && follower.enabled()) {
         firstRoom = readTarget(hunt.room);
         if (firstRoom) {
             const Hunt joinedHunt{hunt.room, firstRoom->start(), hunt.number};
@@ -323,13 +372,16 @@ void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancell
             if (match == Check::Ready) verifiedStart = joinedHunt.started;
         }
     }
+    const bool wasPublishing = leader.publishing();
     const auto change = leader.update(party, now, tick, follower.enabled(), joined, cancelled, verifiedStart);
     const auto elapsed = static_cast<unsigned long long>(tick - selectedAt);
     if (!leader.target().valid()) {
-        const char* reason = !follower.enabled() ? "disabled" : !party.isHost() ? "hall_changed" :
-            cancelled ? "cancelled_or_replaced" : !now ? "no_server_time" :
-            joined ? "broadcast_expired" : change.send ? "left_standby" : "confirmation_timeout";
-        logHunt(hunt, "host stopped reason=%s elapsed_ms=%llu", reason, elapsed);
+        const char* reason = stopped ? stopped : !follower.enabled() ? "disabled" : !party.isHost() ?
+            "hall_changed" : cancelled ? "cancelled_or_replaced" : "left_standby";
+        logHunt(hunt, "host stopped reason=%s elapsed_ms=%llu published=%d", reason, elapsed, wasPublishing);
+        if (wasPublishing) clearBroadcast(tick);
+        writeFailed = false;
+        return;
     }
     if (!change.send) {
         if (verboseTraceEnabled() && leader.target().valid() && !joined && tick - hostLastReport >= 2000) {
@@ -348,14 +400,19 @@ void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancell
         roomSnapshot("host", hunt, firstRoom);
     }
     if (!steam.write(party, change.value)) {
+        if (!writeFailed) showIssue(outgoing, issues::BroadcastWrite);
+        writeFailed = true;
         logHunt(outgoing, "member data unavailable elapsed_ms=%llu", elapsed);
-    } else if (!change.value[0]) {
-        if constexpr (verboseTrace) logHunt(hunt, "host cleared SOS");
     } else if (offer) {
+        const bool recovered = writeFailed;
+        writeFailed = false;
+        publishedBy = party;
+        needsClear = false;
+        nextClear = 0;
         const auto age = offer->pulse - offer->issued;
-        if (age == 0)
+        if (age == 0 || recovered)
             logHunt(outgoing, "host published SOS selection_to_publish_ms=%llu event=%08X", elapsed, eventLabel(*offer));
-        else if (verboseTraceEnabled() && age % 5 == 0) {
+        else if (verboseTraceEnabled() && (age == 5 || age == 10 || age % 30 == 0)) {
             logHunt(outgoing, "host heartbeat age_s=%u event=%08X", age, eventLabel(*offer));
             roomSnapshot("host", outgoing, readTarget(outgoing.room));
         }
@@ -383,6 +440,23 @@ void request(Hunt hunt, Ms now) {
             static_cast<unsigned long long>(now - lookup.began));
 }
 
+Issue selectionIssue(const SelectionWindow& selection) {
+    if (!selection.valid) return issues::GuiInvalid;
+    if (selection.conflicts) return issues::ScreenConflict;
+    if (selection.tables > 1 || selection.named + selection.unnamed > 1) return issues::MultipleScreens;
+    if (!selection.tables && selection.named) return issues::ScreenMismatch;
+    return issues::ScreenMissing;
+}
+
+Issue busyIssue(const Readiness& local) {
+    if (!local.town) return issues::OutsideTown;
+    if (!local.hall) return issues::Offline;
+    if (local.hasQuest()) return issues::HasQuest;
+    if (local.pending) return issues::PendingJoin;
+    if (local.questRoom) return issues::InRoom;
+    return issues::HunterBusy;
+}
+
 Check inspect(Address q, Hunt target, Ms tick) {
     if (tick - lookup.lastCheck < 65) return Check::Pending;
     lookup.lastCheck = tick;
@@ -392,6 +466,8 @@ Check inspect(Address q, Hunt target, Ms tick) {
     }
     const bool fresh = steam.fresh(target.room);
     if (!fresh) {
+        lookup.issue = !lookup.querySent ? issues::QueryRefused :
+            steam.roomFailed(target.room) ? issues::QueryFailed : issues::QueryTimeout;
         traceCheck(!lookup.querySent ? "room query rejected" :
                    steam.roomFailed(target.room) ? "room callback failed" : "waiting for room callback");
     } else if (!lookup.callbackSeen) {
@@ -406,6 +482,7 @@ Check inspect(Address q, Hunt target, Ms tick) {
         const bool differentStart = record && record->number() == target.number &&
                                     record->start() != target.started;
         if (differentStart) {
+            lookup.issue = issues::StartChanged;
             traceCheck("SOS start time changed");
             if (lookup.mismatchQuery != lookup.totalQueries) {
                 lookup.mismatchQuery = lookup.totalQueries;
@@ -415,6 +492,7 @@ Check inspect(Address q, Hunt target, Ms tick) {
             lookup.received = 0;
             lookup.allowed = false;
         } else if (record) {
+            lookup.issue = record->number() != target.number ? issues::QuestChanged : issues::RecordInvalid;
             traceCheck(record->number() != target.number ? "quest number changed" :
                        "invalid room members or quest fields");
         }
@@ -423,6 +501,7 @@ Check inspect(Address q, Hunt target, Ms tick) {
         if (retry) request(target, tick);
         return tick - lookup.requested < 1500 ? Check::Pending : Check::Unavailable;
     }
+    lookup.issue = {};
     if (lookup.startChanged) {
         roomSnapshot("follower", target, record);
         lookup.startChanged = false;
@@ -439,6 +518,7 @@ Check inspect(Address q, Hunt target, Ms tick) {
     }
     if (!lookup.allowed || !lookup.record || lookup.record->data != record->data) {
         if (!eligible(q, target, *record)) {
+            lookup.issue = nativeIssue(nativeFailure());
             traceCheck("local eligibility check failed");
             return Check::Unavailable;
         }
@@ -450,6 +530,7 @@ Check inspect(Address q, Hunt target, Ms tick) {
     if (lookup.saveChanged || lookup.prepareChanged) return Check::Pending;
     switch (menuState(singleton(gui), &detail, &lookup.resident)) {
     case Menu::Back:
+        lookup.issue = issues::MenuOpen;
         if (lookup.backTarget != detail) {
             lookup.backTarget = detail;
             lookup.targetBackCount = backPulseCount();
@@ -466,12 +547,28 @@ Check inspect(Address q, Hunt target, Ms tick) {
     case Menu::Wait:
         cancelBack();
         if (protectionChanged(detail)) return Check::Pending;
+        lookup.issue = detail.name.empty() ? issues::GuiInvalid : issues::WindowWait;
         traceCheck(detail.name.empty() ? "GUI list unavailable" : "waiting for window", &detail);
         return Check::Pending;
     case Menu::None:
         cancelBack();
         break;
     }
+    // Stay in Inspecting while the game registers the real selection window.
+    // A recheck must never start a second native request or extend the offer.
+    const auto selection = findSelection(singleton(gui));
+    if (!selection.object) {
+        if (!lookup.waitingForScreen) logSelection(target, "unavailable", selection);
+        lookup.issue = selectionIssue(selection);
+        lookup.waitingForScreen = true;
+        traceCheck("selection screen unavailable");
+        return Check::Pending;
+    }
+    if (lookup.waitingForScreen || (selection.unnamed && !lookup.loggedNativeTable)) {
+        logSelection(target, lookup.waitingForScreen ? "recovered" : "identified", selection);
+        lookup.loggedNativeTable |= selection.unnamed != 0;
+    }
+    lookup.waitingForScreen = false;
     // Refresh only when we can submit. A slow but valid callback must not
     // immediately invalidate itself by being older than its request timestamp.
     if (tick - lookup.received >= 1500) {
@@ -488,15 +585,19 @@ Check inspect(Address q, Hunt target, Ms tick) {
 bool confirm(const Party& party, Hunt hunt, Address net, Address q) {
     const auto current = partyNow(net);
     if (party != current || !follower.enabled() || !idle(net, q)) {
+        lookup.issue = party != current ? issues::HallChanged : busyIssue(readiness(net, q));
         traceCheck("hall or hunter changed before submit");
         return false;
     }
     auto latest = steam.read(current);
-    if (!latest || !latest->valid(current, steam.now()) || latest->hunt != hunt || !follower.tracking(*latest)) {
+    if (!latest || !latest->valid(current) || latest->hunt != hunt || !follower.tracking(*latest)) {
+        lookup.issue = !latest ? issues::BroadcastGone :
+            !latest->valid(current) ? issues::BroadcastInvalid : issues::BroadcastReplaced;
         traceCheck("offer changed before submit");
         return false;
     }
     if (!steam.fresh(hunt.room)) {
+        lookup.issue = issues::RoomInvalidated;
         traceCheck("room data invalidated before submit");
         return false;
     }
@@ -504,12 +605,16 @@ bool confirm(const Party& party, Hunt hunt, Address net, Address q) {
     if (!verified) return false;
     MenuDetail detail{};
     if (menuState(singleton(gui), &detail, &lookup.resident) != Menu::None) {
+        lookup.issue = issues::WindowChanged;
         traceCheck("window opened before submit", &detail);
         logMenuSnapshot(hunt, singleton(gui));
         return false;
     }
     const bool ok = submit(net, q, hunt, *verified, lookup.resident, party, lookup.attempted);
-    if (!ok) traceCheck("native submit declined");
+    if (!ok) {
+        lookup.issue = nativeIssue(nativeFailure());
+        traceCheck("native submit declined");
+    }
     return ok;
 }
 
@@ -519,6 +624,7 @@ bool submitOnce(const Party& party, Hunt hunt, Address net, Address q) {
     __try { return confirm(party, hunt, net, q); }
     __except (onFault(GetExceptionCode())) {
         const bool pending = requestPending();
+        if (!pending) lookup.issue = issues::SubmitFault;
         logHunt(hunt, "submit fault code=0x%08X pending=%d", GetExceptionCode(), pending);
         return pending;
     }
@@ -608,7 +714,7 @@ void command(Command cmd) {
     // Log status receipt even when a frame callback cannot be installed.
     if (!features.frames) {
         logCapabilities();
-        purpleMessage(localChat(), "[helpxdx-together] " TOGETHER_VERSION " 主循环不可用，当前仅提供诊断。");
+        showIssue({}, issues::FramesMissing);
         return;
     }
     inbox.post(event);
@@ -637,7 +743,7 @@ void observeSelection(Address net, unsigned index) {
         log("SOS row incomplete");
         return;
     }
-    inbox.post({Command::Other, at<Id>(net, 0x54228), hunt});
+    inbox.post({Command::Other, at<Id>(net, 0x54228), hunt, 0, 0, departureEvents.load(), cancelEvents.load()});
 }
 
 void update() {
@@ -669,6 +775,7 @@ void update() {
             log(connectionMessage(lastSteamState));
         }
     }
+    if (needsClear) clearBroadcast(tick);
     const auto hunter = pl ? at<Address>(pl, 0x50) : Address{};
     const bool inGame = hunter && q && manager;
     if (!inGame) {
@@ -676,10 +783,9 @@ void update() {
         if (previousInGame) {
             if constexpr (verboseTrace) log("hunter inactive - clearing local follow state");
             if (auto hunt = follower.target(); hunt.valid()) logHunt(hunt, "tracking stopped - hunter inactive");
-            if (auto hunt = leader.target(); hunt.valid()) logHunt(hunt, "host stopped reason=hunter_inactive");
+            publish(previousParty, 0, tick, false, true, "hunter_inactive");
             lastOffer.reset();
             cancelBack();
-            leader = {};
             follower.update({});
             lookup = {};
             steam.clearQuery();
@@ -698,7 +804,7 @@ void update() {
         else log("hall no longer confirmed");
         previousParty = party;
     }
-    auto now = party.valid() ? steam.now() : 0;
+    const auto now = party.isHost() ? steam.now() : 0;
     const auto watched = features.follow ? observeFollow(net, q, party, tick) : Notice::None;
     if (watched != Notice::None) message(watched, followHunt());
     Event event;
@@ -744,11 +850,16 @@ void update() {
             message(notice);
             log(follower.enabled() ? "enabled" : "disabled locally");
         } else if (features.host && follower.enabled() && party.isHost() && event.hall == party.hall) {
-            const bool repeat = leader.matchesSelection(event.hunt);
+            const bool repeat = leader.matchesSelection(event.hunt) && hostDeparture == event.departures &&
+                                hostCancel == event.cancellations;
             if (leader.target().valid() && !repeat)
                 publish(party, now, tick, false, true);
             leader.selected(party, event.hunt, tick);
-            if (!repeat) selectedAt = hostLastReport = tick;
+            if (!repeat) {
+                selectedAt = hostLastReport = tick;
+                hostDeparture = event.departures;
+                hostCancel = event.cancellations;
+            }
             logHunt(event.hunt, "host selected SOS repeat=%d", repeat);
         } else if (event.hunt.valid()) {
             logHunt(event.hunt, "host selection skipped enabled=%d leader=%d same_hall=%d",
@@ -759,8 +870,12 @@ void update() {
     const auto chosen = leader.target();
     if (features.host) observeHost(chosen, net, q, tick);
     if (features.host && chosen.valid()) {
-        bool cancelled = at<int>(q, 0x54) != 1 || currentNumber(q) != chosen.number;
-        publish(party, now, tick, standby(net, q, chosen), cancelled);
+        const char* stop = hostDeparture != departureEvents.load() ? "departed" :
+            hostCancel != cancelEvents.load() ? "cancelled" :
+            !inTown() ? "left_town" :
+            at<int>(q, 0x54) != 1 ? "quest_ended" :
+            currentNumber(q) != chosen.number ? "quest_replaced" : nullptr;
+        publish(party, now, tick, !stop && standby(net, q, chosen), stop != nullptr, stop);
     }
 
     if (!features.follow) return;
@@ -769,7 +884,7 @@ void update() {
     const auto pendingHunt = followHunt();
     const auto progress = pollJoin(net, q, tick, party);
     if (progress == JoinProgress::Delayed)
-        message(resetAvailable(net, q, party, tick) ? Notice::ResetAvailable : Notice::JoinDelayed);
+        message(resetAvailable(net, q, party, tick) ? Notice::ResetAvailable : Notice::JoinDelayed, pendingHunt);
     if (delayedBefore && progress == JoinProgress::Failed) {
         logHunt(pendingHunt, "recovery watch ended without standby");
         if (party.valid() && !party.isHost() && !inSession(net, 0) && inTown() &&
@@ -791,18 +906,19 @@ void update() {
     const auto local = listening ? readiness(net, q) : Readiness{};
     frame.idle = local.ready();
     frame.residual = residualRequest(net, q, party, tick);
+    const bool sameEvent = frame.remote && follower.tracking(*frame.remote);
     const bool newOffer = frame.remote && (!lastOffer || !frame.remote->sameEvent(*lastOffer));
     if (newOffer) {
         const auto& o = *frame.remote;
-        logHunt(o.hunt, "follower received SOS valid=%d idle=%d age_s=%lld heartbeat_age_s=%lld event=%08X",
-                o.valid(party, now), frame.idle, static_cast<long long>(now) - o.issued,
-                static_cast<long long>(now) - o.pulse, eventLabel(o));
+        logHunt(o.hunt, "follower received SOS valid=%d idle=%d event=%08X clock_check=off reason=%s",
+                o.valid(party), frame.idle, eventLabel(o), local.reason());
+        if (!o.valid(party) && follower.stage() == Stage::Idle) showIssue(o.hunt, issues::BroadcastInvalid);
     }
     if (verboseTraceEnabled() && lastOffer && !frame.remote) logHunt(lastOffer->hunt, "leader offer no longer visible");
     lastOffer = frame.remote;
     if (!frame.idle) observeMenus({}, 0, tick);
-    if (follower.stage() == Stage::Inspecting && frame.remote && follower.tracking(*frame.remote) &&
-        frame.remote->valid(party, now) && tick - lookup.began < 10000) {
+    if (follower.stage() == Stage::Inspecting && sameEvent &&
+        frame.remote->valid(party) && tick - lookup.began < lookupTimeout) {
         // Keep watching the frozen baseline even while waiting for a room callback.
         if (!lookup.saveChanged && !lookup.prepareChanged && tick - lookup.lastGuard >= 100) {
             lookup.lastGuard = tick;
@@ -836,7 +952,10 @@ void update() {
     const bool inspecting = priorStage == Stage::Inspecting;
     auto step = follower.update(frame);
     if (progress == JoinProgress::Delayed) lookup.delayed = true;
-    if (step.notice == Notice::Failed && lookup.attempted && lookup.hunt == step.hunt) {
+    // Only consider capacity on an actual refusal. An explicit local cancel
+    // or a lost approval must take precedence over a populated lobby cache.
+    const bool refused = nativeFailure() == NativeFailure::CallbackRejected || lookup.refused;
+    if (step.notice == Notice::Failed && refused && lookup.attempted && lookup.hunt == step.hunt) {
         // Both a synchronous refusal and a failed callback reach this point.
         // Diagnose capacity only after the game has attempted this exact SOS.
         const auto room = readTarget(step.hunt.room);
@@ -846,8 +965,10 @@ void update() {
                 same, room ? room->members() : 0u, room ? room->capacity() : 0u, full);
         if (full) step.notice = Notice::Full;
     }
-    if (priorStage != Stage::Idle && follower.stage() == Stage::Idle && step.notice == Notice::None)
+    if (priorStage != Stage::Idle && follower.stage() == Stage::Idle && step.notice == Notice::None) {
         logHunt(target, "tracking stopped - hall or role changed submitted=%d", priorStage == Stage::Submitted);
+        showIssue(target, issues::HallChanged);
+    }
     if (newOffer) {
         if (const auto reason = skipName(step.decision))
             logHunt(frame.remote->hunt, "offer skipped reason=%s event=%08X", reason, eventLabel(*frame.remote));
@@ -876,29 +997,47 @@ void update() {
     if (step.notice != Notice::None) {
         if (verboseTraceEnabled() && (step.notice == Notice::Joined || step.notice == Notice::PanelMissing))
             roomSnapshot("follower", step.hunt, readTarget(step.hunt.room));
+        Issue issue = noticeIssue(step.notice);
         if (step.notice == Notice::Expired) {
-            if (!frame.remote) logHunt(target, "SOS stopped - leader message missing");
-            else if (frame.remote->hunt != target) logHunt(target, "SOS stopped - leader target changed");
-            else if (!frame.remote->valid(party, now))
-                logHunt(target, "SOS stopped - stale heartbeat or offer age_s=%lld heartbeat_age_s=%lld",
-                        static_cast<long long>(now) - frame.remote->issued,
-                        static_cast<long long>(now) - frame.remote->pulse);
-            else if (tick - lookup.began >= 10000) {
+            if (!frame.remote) {
+                logHunt(target, "SOS stopped - leader message missing");
+                issue = issues::BroadcastGone;
+            } else if (!frame.remote->valid(party)) {
+                issue = issues::BroadcastInvalid;
+            } else if (!sameEvent) {
+                logHunt(target, "SOS stopped - leader target changed event=%08X", eventLabel(*frame.remote));
+                issue = issues::BroadcastReplaced;
+            } else {
                 logHunt(target, "SOS stopped - local check timeout last=%s",
                         lookup.lastReason[0] ? lookup.lastReason : "pending");
                 reportReadiness(target, local, "hunter at timeout");
                 logMenuSnapshot(target, manager);
+                if (frame.residual) {
+                    step.notice = Notice::Residual;
+                    issue = issues::Residual;
+                } else if (lookup.saveChanged) issue = issues::SaveChanged;
+                else if (lookup.prepareChanged) issue = issues::PrepareChanged;
+                else {
+                    issue = lookup.issue ? lookup.issue : issues::CheckTimeout;
+                    if (lookup.waitingForScreen) logSelection(step.hunt, "timeout", findSelection(manager));
+                }
             }
-            else logHunt(target, "SOS stopped - leader offer replaced");
-        }
-        if (step.notice == Notice::Busy) {
+        } else if (step.notice == Notice::Busy) {
             reportReadiness(step.hunt, local, "hunter busy");
+            issue = busyIssue(local);
+        } else if (step.notice == Notice::Unavailable) {
+            issue = lookup.issue ? lookup.issue : issues::RecordInvalid;
+        } else if (step.notice == Notice::Failed) {
+            issue = lookup.issue ? lookup.issue : nativeIssue(nativeFailure());
+            if (!issue) issue = issues::RequestLost;
         }
-        if (step.notice == Notice::Expired && frame.residual) step.notice = Notice::Residual;
-        if (step.notice != Notice::JoinDelayed) message(step.notice, step.hunt);
-        logHunt(step.hunt, "follow outcome (0x%08X) result=%s total_ms=%llu",
+        if (step.notice != Notice::JoinDelayed) message(step.notice, step.hunt, issue);
+        const bool first = priorStage == Stage::Idle;
+        const auto id = first && frame.remote ? eventLabel(*frame.remote) : lookup.event;
+        logHunt(step.hunt, "follow outcome (0x%08X) result=%s total_ms=%llu code=%s reason=%s event=%08X queries=%u attempted=%d",
                 static_cast<unsigned>(step.notice), outcomeName(step.notice),
-                static_cast<unsigned long long>(priorStage == Stage::Idle ? 0 : tick - lookup.began));
+                static_cast<unsigned long long>(first ? 0 : tick - lookup.began),
+                issue.code, issue.reason, id, first ? 0 : lookup.totalQueries, !first && lookup.attempted);
     }
     switch (step.action) {
     case Action::Inspect:
@@ -906,6 +1045,7 @@ void update() {
             logHunt(step.hunt, "offer accepted reason=reselected event=%08X", eventLabel(*frame.remote));
         lookup = {};
         lookup.hunt = step.hunt;
+        lookup.event = eventLabel(*frame.remote);
         lookup.resident = residentBeforeOffer();
         if (lookup.resident.party != party || lookup.resident.hunter != hunter)
             lookup.resident = {};
@@ -935,7 +1075,21 @@ void update() {
         ++lookup.backRequests;
         requestBack(lookup.resident, lookup.backTarget);
         break;
-    case Action::Join: follower.submitted(submitOnce(party, step.hunt, net, q)); break;
+    case Action::Join: {
+        const auto ok = submitOnce(party, step.hunt, net, q);
+        lookup.refused = !ok && nativeFailure() == NativeFailure::NotQueued;
+        // Eligibility can rebuild the GUI between inspection and the final check.
+        // Retry only if nothing has been registered or sent. Keep the first deadline.
+        if (!ok && !lookup.attempted && !requestPending() &&
+            nativeFailure() == NativeFailure::ScreenMissing) {
+            const auto selection = findSelection(singleton(gui));
+            lookup.waitingForScreen = true;
+            lookup.issue = selectionIssue(selection);
+            follower.deferSubmission();
+            logSelection(step.hunt, "deferred", selection);
+        } else follower.submitted(ok);
+        break;
+    }
     default: break;
     }
     if (priorStage != Stage::Idle && follower.stage() == Stage::Idle) {

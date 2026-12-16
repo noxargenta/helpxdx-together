@@ -20,7 +20,7 @@ struct Observation {
     bool ready() const { return samples >= 8 && last - since >= 3000; }
 } observed;
 
-std::string_view typeName(Address object) {
+std::string_view readTypeName(Address object) {
     if (!object) return {};
     const auto table = at<Address>(object);
     if (table < base + 0x2E13000 || table >= base + 0x3E78000) return {};
@@ -34,6 +34,15 @@ std::string_view typeName(Address object) {
     if (name < base + 0x2E13000 || name > base + 0x3E78000 - 80) return {};
     auto text = reinterpret_cast<const char*>(name);
     return {text, strnlen(text, 80)};
+}
+
+// Some plugins wrap the type-name getter. The original game table still
+// identifies this class. Never override a conflicting non-empty type name.
+std::string_view typeName(Address object) {
+    const auto name = readTypeName(object);
+    if (name.empty() && object && at<Address>(object) == base + questSelectTable)
+        return "uGUIQuestSelect";
+    return name;
 }
 
 bool closeable(std::string_view name) {
@@ -264,17 +273,42 @@ QuestUi observeQuestUi(Address manager) noexcept {
     return ui;
 }
 
-Address selectionScreen(Address manager) noexcept {
+SelectionWindow findSelection(Address manager) noexcept {
+    SelectionWindow result{};
     const GuiList list(manager);
-    if (!list.valid()) return 0;
-    Address selected{};
+    if (!list.valid()) return result;
+    result.valid = true;
+    Address originalObject{};
     for (unsigned i = 0; i < list.rows; ++i) {
         const auto obj = list[i];
-        if (!obj || at<Address>(obj) != base + questSelectTable) continue;
-        if ((selected && selected != obj) || typeName(obj) != "uGUIQuestSelect") return 0;
-        selected = obj;
+        if (!obj) continue;
+        const auto name = readTypeName(obj);
+        const bool matches = name == "uGUIQuestSelect";
+        const bool original = at<Address>(obj) == base + questSelectTable;
+        if (!matches && !original) continue;
+        bool duplicate = false;
+        for (unsigned j = 0; j < i; ++j) {
+            if (list[j] == obj) { duplicate = true; break; }
+        }
+        if (duplicate) continue;
+        if (matches) ++result.named;
+        if (original) {
+            ++result.tables;
+            originalObject = obj;
+            if (name.empty()) ++result.unnamed;
+            else if (!matches) ++result.conflicts;
+        }
     }
-    return selected;
+    // A duplicated registration of one object is harmless. Distinct
+    // instances, even one identified by name alone, are ambiguous.
+    if (result.tables == 1 && !result.conflicts && result.named + result.unnamed == 1)
+        result.object = originalObject;
+    return result;
+}
+
+void logSelection(Hunt hunt, const char* phase, const SelectionWindow& selection) noexcept {
+    logHunt(hunt, "selection screen %s reason=%s named=%u native_tables=%u unnamed=%u conflicts=%u",
+            phase, selection.reason(), selection.named, selection.tables, selection.unnamed, selection.conflicts);
 }
 
 // Main-thread observation only, outside of a follow attempt. An incoming offer

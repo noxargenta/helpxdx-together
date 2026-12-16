@@ -45,6 +45,8 @@ Id roomRead{}, roomJoined{};
 unsigned requests{}, joins{}, accepts{}, cancels{}, validators{};
 unsigned finishCalls{};
 bool autoSelection = true;
+bool removeOnRecheck{};
+bool rejectClearOnce{};
 Address defaultSelection{}, defaultPrepare{};
 using Callback = void (*)(void*, bool, BYTE);
 void* who{};
@@ -259,6 +261,8 @@ void approvalReceived() {
     if (partyView.isHost() || approvalState != 2) step();
     else showStablePanel();
 }
+#include "live_replay.hpp"
+
 void observe() {
     set<Address>(manager, 0x13FD0, 0);
     step();
@@ -449,7 +453,7 @@ void safeguards() {
     step(930);
     step(1600);
     REQUIRE(joins == baseJoins && requests == issued + 3);
-    REQUIRE(messages.back().find("核实") != std::string::npos);
+    REQUIRE(messages.back().find("[HX203]") != std::string::npos && messages.back().find("超时") != std::string::npos);
     freshRoom = true;
     announce();
     canSubscribe = false;
@@ -561,7 +565,7 @@ void waitDiagnostics() {
     blob[0] = '!';
     for (int i = 0; i < 34; ++i) step(100);
     REQUIRE(joins == oldJoins && logged("invalid BinaryData"));
-    REQUIRE(messages.back().find("核实") != std::string::npos);
+    REQUIRE(messages.back().find("[HX207]") != std::string::npos && messages.back().find("解码") != std::string::npos);
     diagnostics.clear();
     announce(2);
     broadcast.reset();
@@ -924,6 +928,14 @@ void fullAfterAttempt() {
     cb(who, false, 0);
     step();
     REQUIRE(logged("result=full") && !requestPending() && !cb);
+    resetHunter();
+    diagnostics.clear();
+    announce(4);
+    step(100);
+    dispatched(6);
+    ++cancelEvents;
+    step();
+    REQUIRE(logged("code=HX508") && !logged("result=full"));
 }
 
 void transientChecks() {
@@ -1680,6 +1692,7 @@ void moreCategories() {
 }
 #include "compat_paths.hpp"
 #include "transient_faults.hpp"
+#include "selection_demo.hpp"
 
 void interruptedJoin() {
     partyView = member;
@@ -1758,6 +1771,10 @@ std::optional<Offer> Steam::read(const Party& party) const noexcept {
 }
 bool Steam::write(const Party& party, const Wire& wire) const noexcept {
     REQUIRE(party.isHost());
+    if (!wire[0] && rejectClearOnce) {
+        rejectClearOnce = false;
+        return false;
+    }
     broadcast = decode(wire.data());
     return true;
 }
@@ -1854,6 +1871,7 @@ Address simulatedFunction(Address rva) noexcept {
     });
     ROUTE(canJoin, (Address ui, unsigned no, int index, Address def, Address inv, std::uint16_t, int) {
         ++validators;
+        if (removeOnRecheck && validators == 2) set(manager, 0x268, 1u);
         REQUIRE(no == sos.number && index == 0);
         REQUIRE((category == 2) == (inv != 0));
         REQUIRE(def == ((category == 2 || category == 4 || category == 9) ? 0 : definition));
@@ -1904,6 +1922,10 @@ int main(int argc, char** argv) {
     recoveryObservers = true;
     if (argc == 2 && std::string_view(argv[1]) == "interfaces") { interfaceMatrix(); return 0; }
     initialize();
+    if (argc == 2 && liveReplay(argv[1])) return 0;
+    if (argc == 2 && std::string_view(argv[1]) == "selection-demo") { selectionDemo(); return 0; }
+    if (argc == 2 && std::string_view(argv[1]) == "selection-fallback") { selectionFallback(); return 0; }
+    if (argc == 2 && std::string_view(argv[1]) == "selection-ambiguous") { ambiguousSelection(); return 0; }
     if (argc == 2 && std::string_view(argv[1]) == "interrupted") { interruptedJoin(); return 0; }
     if (argc == 2 && std::string_view(argv[1]) == "commands") { localCommands(); return 0; }
     if (argc == 2 && std::string_view(argv[1]).starts_with("fault-")) { transientFaults(argv[1]); return 0; }
@@ -1929,8 +1951,10 @@ int main(int argc, char** argv) {
         step(100);
         approvalReceived();
         REQUIRE(joins == 1 && logged("result=standby") && logged("follower received SOS"));
-        REQUIRE(!logged("snapshot") && !logged("quest UI") && !logged("local state") &&
-                !logged("native finish") && !logged("SOS check") && !logged("save observation"));
+        REQUIRE(logged("quest UI") && logged("local state") && logged("SOS check") &&
+                logged("native standby confirmed") && logged("Steam room callback observed"));
+        for (const auto& line : diagnostics)
+            REQUIRE(line.find(blob) == std::string::npos && line.find(std::to_string(member.me)) == std::string::npos);
         for (const auto& line : diagnostics) std::puts(line.c_str());
         return 0;
     }

@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512">
+  <title>helpxdx-together</title>
+  <defs>
+    <linearGradient id="wing" x2="0" y2="1">
+      <stop stop-color="#e5caff"/><stop offset=".39" stop-color="#b086ff"/><stop offset="1" stop-color="#7241db"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".3" y2="1">
+      <stop stop-color="#fff5b2"/><stop offset=".5" stop-color="#ffce55"/><stop offset="1" stop-color="#ff8c21"/>
+    </linearGradient>
+    <linearGradient id="fur" x2="0" y2="1">
+      <stop stop-color="#fffce7"/><stop offset=".62" stop-color="#fff6de"/><stop offset="1" stop-color="#ffdaa4"/>
+    </linearGradient>
+    <linearGradient id="silk" x2=".28" y2="1">
+      <stop stop-color="#ff785d"/><stop offset="1" stop-color="#da265a"/>
+    </linearGradient>
+    <g id="plume">
+      <path d="M239 449C168 433 92 406 56 340L87 345Q40 315 26 254L63 267Q19 220 16 139Q60 176 139 191L247 275Z" fill="#201937" stroke="#201937" stroke-width="18" stroke-linejoin="round"/>
+      <path d="M28 162Q86 200 155 202L153 286Q49 260 28 162Z" fill="url(#wing)"/>
+      <path d="M28 162Q86 200 155 202L146 222Q76 204 28 162Z" fill="#ead9ff"/>
+      <path d="M51 211Q92 245 144 249L153 286Q92 272 51 211Z" fill="#7843dd"/>
+      <path d="M42 274Q96 299 157 294L185 359Q75 355 42 274Z" fill="url(#wing)"/>
+      <path d="M73 310Q102 325 153 319L185 359Q114 354 73 310Z" fill="#6c36cf"/>
+      <path d="M82 362Q130 379 170 368L209 426Q130 407 82 362Z" fill="url(#wing)"/>
+    </g>
+    <g id="ear">
+      <path d="M107 222Q75 148 102 71Q167 82 209 154L169 224Z" fill="url(#fur)" stroke="#201937" stroke-width="18" stroke-linejoin="round"/>
+      <path d="M121 196Q104 147 115 102Q153 118 175 163Z" fill="#352553"/>
+      <path d="M128 177L126 131L158 164Z" fill="#e88786"/>
+    </g>
+    <g id="eye">
+      <path d="M144 232Q178 232 229 265C221 295 184 300 164 274Q150 257 144 232Z" fill="#201937"/>
+      <path d="M166 249L211 269Q196 290 176 270Z" fill="#56e4d5"/>
+      <path d="M181 252L198 259L190 277Z" fill="#201937"/>
+      <path d="M145 289L181 305L150 305Z" fill="#b04a55"/>
+      <path d="M161 316L188 315L173 327Z" fill="#b04a55"/>
+    </g>
+    <g id="spark">
+      <path d="M0 -26L9 -8L23 0L9 8L0 26L-9 8L-23 0L-9 -8Z" fill="#ffda78" stroke="#201937" stroke-linejoin="round" stroke-width="10"/>
+    </g>
+  </defs>
+  <use xlink:href="#plume"/>
+  <use xlink:href="#plume" transform="translate(512 0) scale(-1 1)"/>
+  <path d="M124 323L388 323L349 427L256 492L163 427Z" fill="#38225b" stroke="#201937" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M179 391L256 430L333 391L317 433L256 475L195 433Z" fill="#9460fa"/>
+  <use xlink:href="#ear"/>
+  <use xlink:href="#ear" transform="translate(512 0) scale(-1 1)"/>
+  <path d="M256 138C166 138 112 182 109 261L86 291L122 298L104 320L178 360L256 391L334 360L408 320L390 298L426 291L403 261C400 182 346 138 256 138Z" fill="url(#fur)" stroke="#201937" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M119 258Q143 175 228 167L256 194L284 167Q369 175 393 258C390 199 342 147 256 147C170 147 122 199 119 258Z" fill="#fffef5"/>
+  <path d="M125 314L205 342L256 333L307 342L387 314L332 351L256 382L180 351Z" fill="#efa96f"/>
+  <use xlink:href="#eye"/>
+  <use xlink:href="#eye" transform="translate(512 0) scale(-1 1)"/>
+  <path d="M236 292Q256 287 276 292Q273 304 256 311Q239 304 236 292Z" fill="#201937"/>
+  <path d="M221 316Q240 330 256 309Q272 330 291 316" fill="none" stroke="#201937" stroke-width="9" stroke-linecap="round"/>
+  <path d="M196 196L256 229L316 196L291 225L256 246L221 225Z" fill="#9762e7"/>
+  <path d="M256 167L277 193L256 213L235 193Z" fill="#5b37a8"/>
+  <path d="M256 376L147 337Q137 346 145 382Q175 408 256 444Q337 408 367 382Q375 346 365 337Z" fill="url(#silk)" stroke="#201937" stroke-width="15" stroke-linejoin="round"/>
+  <path d="M153 353L231 381L235 398Q190 381 153 353ZM359 353L281 381L277 398Q322 381 359 353Z" fill="#ffc284"/>
+  <path d="M256 360L302 403L256 453L210 403Z" fill="url(#gold)" stroke="#201937" stroke-width="13" stroke-linejoin="round"/>
+  <path d="M256 383L273 404L256 427L239 404Z" fill="#322046"/>
+  <use xlink:href="#spark" transform="translate(166 66)"/>
+  <use xlink:href="#spark" transform="translate(346 66)"/>
+  <path d="M256 16Q271 66 314 79Q271 93 256 136Q241 93 198 79Q241 66 256 16Z" fill="url(#gold)" stroke="#201937" stroke-linejoin="round" stroke-width="16"/>
+  <path d="M256 48L265 78L256 108L247 78Z" fill="#fffde5"/>
+</svg>

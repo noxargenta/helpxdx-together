@@ -14,11 +14,7 @@ bool individual(Id id) noexcept {
     return (id >> 32) == 0x01100001 && std::uint32_t(id);
 }
 
-constexpr Seconds lifetime = 15;
-constexpr Seconds heartbeatLimit = 4;
-// Waiting for the host's own native approval consumes no broadcast lifetime.
-constexpr Ms hostApprovalTimeout = 30000;
-constexpr Ms lookupTimeout = 10000;
+constexpr Ms heartbeatInterval = 1000;
 constexpr char tag[] = "HX1";
 constexpr char hex[] = "0123456789abcdef";
 
@@ -62,12 +58,9 @@ bool Hunt::valid() const noexcept {
     return steamLobby(room) && started != 0 && number > 0 && number <= 0x7fffffff;
 }
 
-bool Offer::valid(const Party& party, Seconds now) const noexcept {
+bool Offer::valid(const Party& party, Seconds) const noexcept {
     return party.valid() && !party.isHost() && party.hall == hall && party.owner == owner &&
-           hunt.valid() && hunt.room != hall && issued && now &&
-           issued <= pulse && pulse - issued <= lifetime &&
-           (pulse <= now ? now - pulse <= heartbeatLimit : pulse - now <= 1) &&
-           (issued > now || now - issued <= lifetime);
+           hunt.valid() && hunt.room != hall && issued && issued <= pulse;
 }
 
 bool Offer::sameTarget(const Offer& other) const noexcept {
@@ -145,7 +138,7 @@ void Follower::submitted(bool ok) noexcept {
 }
 
 Step Follower::update(const Frame& f) noexcept {
-    const bool valid = f.remote && f.remote->valid(f.party, f.now);
+    const bool valid = f.remote && f.remote->valid(f.party);
     if (party_ != f.party) latestIssued_ = 0;
     const bool older = valid && f.remote->issued < latestIssued_;
     if (valid && !older) latestIssued_ = f.remote->issued;
@@ -158,7 +151,7 @@ Step Follower::update(const Frame& f) noexcept {
         return result;
     }
     // The leader freezes issued, even after a failed write. A different
-    // issue time is a new selection, even if the intervening clear was missed.
+    // serial is a new selection, even if the intervening clear was missed.
     // Once the native request is committed, never issue another join or cancel somebody's quest.
     if (stage_ == Stage::Submitted) {
         const bool another = valid && !active_.sameEvent(*f.remote);
@@ -195,7 +188,6 @@ Step Follower::update(const Frame& f) noexcept {
             return {Action::CloseMenu, Notice::None, active_.hunt};
         case Check::Ready:
             stage_ = Stage::Submitted;
-            since_ = f.tick;
             return {Action::Join, Notice::None, active_.hunt};
         }
     }
@@ -214,36 +206,39 @@ Step Follower::update(const Frame& f) noexcept {
             old ? OfferDecision::Reselected : OfferDecision::None};
 }
 
-void Leader::selected(const Party& party, Hunt hunt, Ms tick) noexcept {
+void Leader::selected(const Party& party, Hunt hunt, Ms) noexcept {
     if (!party.isHost() || !hunt.valid() || party.hall == hunt.room) return;
     if (party == party_ && matchesSelection(hunt)) return;
     party_ = party;
     selection_ = hunt;
     published_ = {};
-    since_ = tick;
-    issued_ = lastPulse_ = 0;
 }
 
 Leader::Change Leader::update(const Party& party, Seconds now, Ms tick, bool enabled,
                               bool inTarget, bool cancelled, Id verifiedStart) noexcept {
-    bool sameParty = party_.isHost() && party_ == party;
-    if (!enabled || !sameParty || cancelled || !now ||
-        (issued_ && (!inTarget || now < issued_ || now - issued_ >= lifetime)) ||
-        (!issued_ && tick - since_ >= hostApprovalTimeout)) {
-        bool clear = publishing() && party_.hall == party.hall && party_.me == party.me;
-        *this = {};
+    const bool sameParty = party_.isHost() && party_ == party;
+    if (!enabled || !sameParty || cancelled || (publishing() && !inTarget)) {
+        const bool clear = publishing() && party_.hall == party.hall && party_.me == party.me;
+        party_ = {};
+        selection_ = published_ = {};
         return {clear, {}};
     }
-    if (!inTarget || !selection_.valid() || now == lastPulse_) return {};
+    if (!inTarget || !selection_.valid()) return {};
     // Freeze the joined identity when encoding the very first message, even
     // if the write fails. Neither a heartbeat nor a repeated row can revise it.
     if (!publishing()) {
-        issued_ = now;
+        // Preserve HX1's epoch-shaped serial when possible. The host can also
+        // reselect in the same second or while Steam time is zero or regresses.
+        issued_ = now > issued_ ? now : issued_ + 1;
+        publishedAt_ = tick;
         published_ = selection_;
         if (verifiedStart) published_.started = verifiedStart;
+    } else if (tick - lastSent_ < heartbeatInterval) {
+        return {};
     }
-    lastPulse_ = now;
-    return {true, encode({party.hall, party.owner, published_, issued_, now})};
+    lastSent_ = tick;
+    const auto pulse = issued_ + static_cast<Seconds>((tick - publishedAt_) / 1000);
+    return {true, encode({party.hall, party.owner, published_, issued_, pulse})};
 }
 
 } // namespace together

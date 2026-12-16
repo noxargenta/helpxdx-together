@@ -25,6 +25,18 @@ unsigned currentNumber(Address q) noexcept;
 bool inTown() noexcept;
 bool idle(Address net, Address q) noexcept;
 bool standby(Address net, Address q, Hunt hunt) noexcept;
+// Main-thread detail for the most recent eligibility, submit or poll call.
+enum class NativeFailure {
+    None, FollowUnavailable, CategoryUnknown, RecordMismatch, InvestigationMissing,
+    InvestigationMismatch, DefinitionMissing, EligibilityRejected, HunterBusy,
+    RoomChanged, WindowChanged, ContextChanged, ScreenMissing, CallbackBusy,
+    OriginalJoinActive, SavePending, ListenerBusy, SelectionFailed, NotQueued,
+    AreaChanged, HallChanged, Departed, Cancelled, ManualSelection, QuestStateChanged,
+    SelectionChanged, DifferentRoom, ApprovalChanged, ApprovalDenied, CallbackRejected,
+    WatchExpired, PanelNotVisible, PanelNoCallback, PanelPrepareBlocked,
+    PanelSelectionChanged, PanelMenuBlocked, PanelTransitionFault, PanelUnexpectedStep
+};
+NativeFailure nativeFailure() noexcept;
 bool eligible(Address q, Hunt hunt, const QuestRecord& record);
 enum class JoinProgress { None, Waiting, Panel, Ready, Failed, Unconfirmed, Delayed };
 Notice resetFollow(Address net, Address q, Party party, Ms now, Ms issued);
@@ -53,7 +65,21 @@ struct QuestUi {
     bool operator==(const QuestUi&) const = default;
 };
 QuestUi observeQuestUi(Address manager) noexcept;
-Address selectionScreen(Address manager) noexcept;
+struct SelectionWindow {
+    Address object{};
+    unsigned named{}, tables{}, unnamed{}, conflicts{};
+    bool valid{};
+    const char* reason() const noexcept {
+        if (!valid) return "invalid_list";
+        if (conflicts) return "type_conflict";
+        if (tables > 1 || named + unnamed > 1) return "multiple";
+        if (!tables) return named ? "table_mismatch" : "missing";
+        return unnamed ? "native_table" : "ready";
+    }
+};
+SelectionWindow findSelection(Address manager) noexcept;
+inline Address selectionScreen(Address manager) noexcept { return findSelection(manager).object; }
+void logSelection(Hunt hunt, const char* phase, const SelectionWindow& selection) noexcept;
 struct MenuDetail {
     std::string_view name{};
     unsigned flags{};

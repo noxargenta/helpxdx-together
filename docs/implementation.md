@@ -18,10 +18,10 @@
 ## 从选择救援到原版待命
 
 1. **识别所长。** [插件入口](../src/plugin.cpp) 只观察所长在任务选择界面响应 SOS 的分支。原版集会所任务和邀请不触发。通过游戏的集会所身份和 Steam 大厅所有者交叉核对。
-2. **发布场次。** 所长最多等待 30 秒确认原版批准与目标房间。确认待命后，从已加入房间校准起算时间，将目标房间、任务号、起算时间和广播时间写入所长的 Steam 集会所成员数据。无外部服务器。信号最长有效 15 秒，超过 4 秒未刷新即失效。
-3. **去重与核验。** [跟随状态机](../src/together.cpp) 忽略入场、换所长或重新开启时已有的广播。相同场次按首次发布时间区分新一轮选择。每轮最多提交一次。队员通过 [Steam 接口](../src/steam.cpp) 查询指定房间，解码[场次记录](../src/record.cpp)，共同核对房间、任务号和起算时间。不会把另一场同名任务作为替代。
-4. **准备接取。** 查房与退出菜单共用 10 秒，提交前复核广播、原版参加条件、已有任务和保存状态。人数缓存可能滞后，只有原版请求失败后同场缓存仍显示已满时才提示满员。该提示无法确定拒绝原因。
-5. **确认待命。** [原版接取流程](../src/native.cpp) 分别跟踪本地登记、网络回调、房间身份、审批与待命界面。确认目标房间和审批后，仅在窗口状态符合预期时推进原版完成步骤。待命窗口连续至少 3 次、持续至少 300 毫秒显示为活动时才报告成功。插件不自动确认出发。
+2. **发布场次。** 原版确认 SOS 房间、任务号和审批，所长在据点待命时，插件用已加入房间的记录校准场次起算标记，随后冻结该次邀请。通过 Steam 集会所成员数据发布，约每秒更新一次。出发、取消、换任务、离开待命、切换集会所身份或关闭插件时停止，清除写入失败时尝试重发。Steam 更新有延迟，已提交的接取仍可能完成。
+3. **去重与核验。** [跟随状态机](../src/together.cpp) 沿用 HX1 格式。`issued` 区分所长的选择轮次，`pulse` 随所长本机计时更新。所长可用 Steam 时间初始化序号，时间不可用或回退时沿用递增序号。队员不比较两端时钟，不计算广播或心跳年龄。场次起算标记用于核对同一房间的同一场任务，仍须一致。入场、换所长或重新开启时已经存在的广播按已处理记录，每轮最多提交一次。
+4. **准备接取。** [查房](../src/game.cpp)、退出菜单、等待选择窗口共用本机 10 秒。按类型名和原版类型表交叉识别窗口，类型名不可读时允许唯一的原版表。重复登记同一对象只计一次。遇到不同对象、类型冲突或表不符时等待。最终检查若发现对象消失，且尚未登记监听或发起请求，继续在原期限内检查。等候超过 1.5 秒的房间数据需刷新。原版明确拒绝进房后，若相同场次记录显示已满，提示当前缓存人数，无法据此确定拒绝原因。
+5. **确认待命。** [原版流程](../src/native.cpp) 确认目标房间和审批后，先等游戏自动展开面板。若选择窗口在进房过程中重建，首次调用原版完成步骤之前允许重新识别唯一且稳定的空闲实例，至少采样 3 次且持续 300 毫秒。已开始的步骤不会切换对象或重复调用。10 秒后不再启动新步骤序列，已启动的序列从首次调用起最多额外保留 1 秒完成。原版待命面板至少连续 3 次、持续至少 300 毫秒显示活动才报告成功。插件不会自动确认出发。
 
 ## 保存与恢复
 
@@ -40,11 +40,11 @@
 
 ## 本地日志
 
-日志与 DLL 同目录，按本机时间追加。先定位本次启动的 `helpxdx-together V1.0.1 - loaded`，再查 `capabilities`、`main update active` 与 `Steam matchmaking available`。其中 `host`、`follow`、`commands`、`main`、`menus`、`reset` 分别表示带队、跟随、聊天、主循环、退出菜单、手动恢复所需的回调是否已安装，1 为已安装，0 为不可用。它们不保证联机成功。`notices` 记录上一次本地提示，−1 表示尚未尝试，0 表示仅写日志，1 表示已提交给游戏。**若 `commands=0`，不要在聊天栏发送插件指令，原版聊天可能会将其发给其他人。**
+日志与 DLL 同目录，按本机时间追加。先定位本次启动的 `helpxdx-together V1.0.2 - loaded`，再查 `capabilities`、`main update active` 与 `Steam matchmaking available`。其中 `host`、`follow`、`commands`、`main`、`menus`、`reset` 分别表示带队、跟随、聊天、主循环、退出菜单、手动恢复所需的回调是否已安装，1 为已安装，0 为不可用。它们不保证联机成功。`notices` 记录上一次本地提示，−1 表示尚未尝试，0 表示仅写日志，1 表示已提交给游戏。**若 `commands=0`，不要在聊天栏发送插件指令，原版聊天可能会将其发给其他人。**
 
 对照两端的 `sos` 和 `event` 短编号，可区分同场与重新选择。短编号只用于查日志。所长发布、队员收到和最后结果分别记录为 `host published SOS`、`follower received SOS` 和 `follow outcome`。
 
-`/helpxdx status` 记录收到指令的时间与处理时状态。手动恢复可查 `manual reset`、`manual cancel` 和 `cleared`。正式 DLL 不写周期性界面快照、心跳和逐步跟踪。插件不会上传日志，也不记录普通聊天内容、玩家名、Steam ID 或完整房间号。
+`/helpxdx status` 记录收到指令的时间与处理时状态。手动恢复可查 `manual reset`、`manual cancel` 和 `cleared`。V1.0.2 会记录查房次数、回调、菜单和保存状态、窗口识别与替换、审批、面板步骤及耗时。等待期间限制快照频率，持续广播时约在第 5 秒、第 10 秒及后续每 30 秒记录心跳。以 `code=HX…` 和 `reason` 为准查阅[错误码表](errors.md)。插件不会上传日志，也不记录普通聊天内容、玩家名、Steam ID 或完整房间号。
 
 ## 构建
 
@@ -63,7 +63,7 @@ ctest --test-dir build -C Release --output-on-failure
 - [LuaEngine](https://github.com/HalcyonAlcedo/LuaEngine/tree/c883a00) 的 `dllmain.cpp` 展示了加载时机和防止重复初始化的方法，现有 Lua 任务表没有公开按场次加入救援的操作。
 - [mhw-toolkit](https://github.com/eigeen/mhw-toolkit/tree/0a59348) 的 `game_export.rs` 和 `game_util.rs` 提供单例、玩家以及本地系统消息调用约定。
 - [SharpPluginLoader](https://github.com/Fexty12573/SharpPluginLoader/tree/b2ac5cb) 的 `Assets/Common/AddressRecords.json`、`CoreModule.cpp`、`Quest.cs`、`Gui.cs`、`Steam/Matchmaking.cs` 提供帧更新、任务状态、活动窗口和 Steam 接口参考。[开发文档](https://fexty12573.github.io/SharpPluginLoader/Development/)
-- [Steamworks ISteamMatchmaking](https://partner.steamgames.com/doc/api/ISteamMatchmaking) 提供 GetLobbyOwner、GetLobbyMemberData、SetLobbyMemberData、RequestLobbyData 和 GetLobbyData。[ISteamUtils](https://partner.steamgames.com/doc/api/ISteamUtils) 提供服务器时间。游戏已经加载 steam_api64.dll。
+- [Steamworks ISteamMatchmaking](https://partner.steamgames.com/doc/api/ISteamMatchmaking) 提供 GetLobbyOwner、GetLobbyMemberData、SetLobbyMemberData、RequestLobbyData 和 GetLobbyData。[ISteamUtils](https://partner.steamgames.com/doc/api/ISteamUtils) 可提供服务器时间，供所长生成兼容旧版的序号。游戏已经加载 steam_api64.dll。
 - [SafetyHook](https://github.com/cursey/safetyhook) 与 [Zydis](https://github.com/zyantific/zydis/tree/v4.1.0) 静态链接，使用 [LuaEngine 收录的合并源文件](https://github.com/HalcyonAlcedo/LuaEngine/tree/c883a00/deps/safetyhook)。许可文本随包提供。
 
 ## 第三方许可

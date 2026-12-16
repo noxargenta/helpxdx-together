@@ -5,12 +5,8 @@
 #include <cstdio>
 
 namespace together::mhw {
-// Detailed snapshots are only useful to the offline simulation.
-#if defined(TOGETHER_SIMULATION) && !defined(TOGETHER_RELEASE_LOG)
+// Release builds retain the same state changes and rate-limited snapshots as the replay.
 inline constexpr bool verboseTrace = true;
-#else
-inline constexpr bool verboseTrace = false;
-#endif
 
 inline bool verboseTraceEnabled() noexcept { return verboseTrace; }
 
@@ -27,7 +23,7 @@ inline unsigned huntLabel(Hunt hunt) noexcept {
     return hash;
 }
 
-// Offers for a reselected hunt share the SOS label but have different issue times.
+// Offers for a reselected hunt share the SOS label but have different event serials.
 inline unsigned eventLabel(const Offer& offer) noexcept {
     auto hash = huntLabel(offer.hunt);
     for (int i = 0; i < 4; ++i)
