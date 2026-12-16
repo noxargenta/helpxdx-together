@@ -23,9 +23,9 @@ inline unsigned huntLabel(Hunt hunt) noexcept {
     return hash;
 }
 
-// Offers for a reselected hunt share the SOS label but have different event serials.
+// Keep the event label stable through stamp corrections within one selection.
 inline unsigned eventLabel(const Offer& offer) noexcept {
-    auto hash = huntLabel(offer.hunt);
+    auto hash = huntLabel({offer.hunt.room, 0, offer.hunt.number});
     for (int i = 0; i < 4; ++i)
         hash = (hash ^ static_cast<unsigned char>(offer.issued >> (8 * i))) * 16777619u;
     return hash;

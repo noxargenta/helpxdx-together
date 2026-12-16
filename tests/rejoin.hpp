@@ -78,10 +78,39 @@ bool replayRejoin(std::string_view mode) {
         }
         ++cancelEvents;
         resetHunter();
-        advance(200);
+        // After cancelling, the closed native selector can retain the last
+        // completed step. The default reset fixture would erase this state.
+        set(defaultSelection, 0x14, 9u);
+        set(defaultSelection, 0x366C, 5);
+        set(defaultSelection, 0x2980, Address{1});
+        REQUIRE(menuState(manager) == Menu::Back);
+        set(defaultSelection, 0x2980, Address{});
+        set(defaultSelection, 0x28F0, 11);
+        REQUIRE(menuState(manager) == Menu::Back);
+        set(defaultSelection, 0x28F0, 0);
+        set(defaultSelection, 0x366C, 6);
+        REQUIRE(menuState(manager) == Menu::Back);
+        set(defaultSelection, 0x366C, 5);
+        for (int i = 0; i < 200; ++i) {
+            step(100);
+            keyboardUpdated(keyboard);
+        }
+        REQUIRE(!backPulseCount() && !count("[HX306]"));
         REQUIRE(!cancels);
         if (mode == "off-before-cancel") REQUIRE(joins == 1 && !requestPending());
-        else dispatched(2);
+        else {
+            dispatched(2);
+            approvalReceived();
+            REQUIRE(!requestPending() && !cb);
+            ++cancelEvents;
+            resetHunter();
+            set(defaultSelection, 0x14, 9u);
+            set(defaultSelection, 0x366C, 5);
+            announce(2);
+            advance(3);
+            dispatched(3);
+            REQUIRE(at<int>(defaultSelection, 0x366C) == 5 && !backPulseCount());
+        }
     } else if (mode == "retry-room" || mode == "retry-window" || mode == "retry-submit") {
         if (mode == "retry-room") { freshRoom = false; failedRoom = true; }
         if (mode == "retry-window") autoSelection = false;

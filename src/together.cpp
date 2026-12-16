@@ -64,12 +64,14 @@ bool Offer::valid(const Party& party, Seconds) const noexcept {
            hunt.valid() && hunt.room != hall && issued;
 }
 
-bool Offer::sameTarget(const Offer& other) const noexcept {
-    return hall == other.hall && owner == other.owner && hunt == other.hunt;
+bool Offer::sameRoomQuest(const Offer& other) const noexcept {
+    return hall == other.hall && owner == other.owner &&
+           hunt.room == other.hunt.room && hunt.number == other.hunt.number;
 }
 
 bool Offer::sameEvent(const Offer& other) const noexcept {
-    return sameTarget(other) && issued == other.issued;
+    // A corrected room stamp does not mean the host selected the quest again.
+    return sameRoomQuest(other) && issued == other.issued;
 }
 
 Wire encode(const Offer& offer) noexcept {
@@ -105,7 +107,7 @@ Notice Follower::command(Command cmd) noexcept {
 
 Follower::Attempt* Follower::previous(const Offer& offer) noexcept {
     for (auto& old : history_)
-        if (old.offer.sameTarget(offer)) return &old;
+        if (old.offer.sameRoomQuest(offer)) return &old;
     return nullptr;
 }
 
@@ -171,6 +173,11 @@ Step Follower::update(const Frame& f) noexcept {
             return finish(Notice::Expired);
         if (!f.idle) return finish(Notice::Busy);
         if (f.tick - since_ >= lookupTimeout) return failed(f, Notice::Expired);
+        if (!tracking(*f.remote)) {
+            // Do not consume a Ready result obtained for the prior stamp.
+            active_ = *f.remote;
+            return {Action::Recheck, Notice::None, active_.hunt};
+        }
         if (f.residual) return {};
         switch (f.check) {
         case Check::Pending: return {};
@@ -213,6 +220,10 @@ void Leader::selected(const Party& party, Hunt hunt, Ms) noexcept {
     published_ = {};
 }
 
+bool Leader::publicationDue(Ms tick) const noexcept {
+    return !publishing() || tick - lastSent_ >= heartbeatInterval;
+}
+
 Leader::Change Leader::update(const Party& party, Seconds now, Ms tick, bool enabled,
                               bool inTarget, bool cancelled, Id verifiedStart) noexcept {
     const bool sameParty = party_.isHost() && party_ == party;
@@ -222,19 +233,17 @@ Leader::Change Leader::update(const Party& party, Seconds now, Ms tick, bool ena
         selection_ = published_ = {};
         return {clear, {}};
     }
-    if (!inTarget || !selection_.valid()) return {};
-    // Freeze the joined identity when encoding the very first message, even
-    // if the write fails. Neither a heartbeat nor a repeated row can revise it.
+    if (!inTarget || !selection_.valid() || !publicationDue(tick)) return {};
     if (!publishing()) {
         // Preserve HX1's epoch-shaped serial when possible. The host can also
         // reselect in the same second or while Steam time is zero or regresses.
         issued_ = now > issued_ ? now : issued_ + 1;
         publishedAt_ = tick;
         published_ = selection_;
-        if (verifiedStart) published_.started = verifiedStart;
-    } else if (tick - lastSent_ < heartbeatInterval) {
-        return {};
     }
+    // The room cache can catch up after approval. A missing or invalid
+    // record must not undo an earlier correction or create a new invitation.
+    if (verifiedStart) published_.started = verifiedStart;
     lastSent_ = tick;
     const auto pulse = issued_ + static_cast<Seconds>((tick - publishedAt_) / 1000);
     return {true, encode({party.hall, party.owner, published_, issued_, pulse})};

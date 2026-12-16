@@ -1,4 +1,4 @@
-# helpxdx-together V1.0.3 Beta 错误码
+# helpxdx-together V1.0.3 Beta Fix 1 错误码
 
 在右侧本地聊天栏找到 HX 编号，在本页搜索即可。持续出现同一问题时，聊天栏会合并提示。输入 `/helpxdx status` 后，可在 DLL 同目录的日志中查阅最近一次查房、接取、进房和面板确认记录。若提示聊天指令不可用或日志显示 `commands=0`，请勿发送插件指令。
 
@@ -34,7 +34,7 @@
 | HX205 | 房间记录长度异常，无法核实场次。 | `size_invalid` |
 | HX206 | 房间没有返回任务记录，无法核实场次。 | `data_missing` |
 | HX207 | 房间任务记录无法解码，无法核实场次。 | `data_invalid` |
-| HX208 | 同一房间的场次标记已变，已停止接取。 | `start_changed` |
+| HX208 | 救援场次标记有变化，稍后将自动重新核验。 | `start_changed` |
 | HX209 | 房间任务编号已变，已停止接取。 | `quest_changed` |
 | HX210 | 房间的成员或任务数据无效，无法核实场次。 | `record_invalid` |
 | HX211 | 提交前查房结果已失效，已停止接取。 | `room_invalidated` |

@@ -9,7 +9,7 @@
 <p align="center">《怪物猎人：世界／冰原》 · Steam PC · 15.23.00</p>
 
 <p align="center">
-  <a href="docs/errors.md"><strong>V1.0.3 Beta 错误码</strong></a> ·
+  <a href="docs/errors.md"><strong>V1.0.3 Beta Fix 1 错误码</strong></a> ·
   <a href="#安装">安装</a> ·
   <a href="#聊天指令">聊天指令</a> ·
   <a href="#常见问题">常见问题</a> ·
@@ -37,12 +37,12 @@
 ## <img src="docs/icons/install.svg" width="28" height="24" align="top" alt="">安装
 
 > [!IMPORTANT]
-> **所长和队员都请安装并开启 V1.0.3 Beta。** 旧版队员可能错过已经发出的邀请。
+> **所长和队员都请升级到 V1.0.3 Beta Fix 1。** 所长端会在待命时校正场次标记，队员端修复了取消任务后把已关闭的任务选择界面当作活动菜单的问题。双方可用 `/helpxdx status` 确认显示 `V1.0.3-Beta-Fix1`。
 >
 > 发出救难信号的猎人和不参与跟随的队员无需安装。
 
 1. 退出游戏，按 [Stracker's Loader 的说明](https://www.nexusmods.com/monsterhunterworld/mods/1982) 安装加载器及其依赖。无需另装 SafetyHook、Lua 或 QuestLoader。
-2. 下载 [helpxdx-together-V1.0.3.zip](https://github.com/noxargenta/helpxdx-together/releases/download/v1.0.3-beta/helpxdx-together-V1.0.3.zip)。带 `-source` 的文件供开发者使用。
+2. 下载 [helpxdx-together-V1.0.3-beta-fix1.zip](https://github.com/noxargenta/helpxdx-together/releases/download/v1.0.3-beta-fix1/helpxdx-together-V1.0.3-beta-fix1.zip)。带 `-source` 的文件供开发者使用。
 3. 在 Steam 库中右键游戏，选择「管理」→「浏览本地文件」。打开安装包，将顶层的 **`nativePC`** 文件夹合并到有 `MonsterHunterWorld.exe` 的游戏根目录。升级时覆盖同名 DLL。
 4. 进入据点后稍等几秒，右侧聊天栏应出现紫色开启提示。聊天指令可用时，输入 `/helpxdx status` 可以确认版本和集会所身份。没有提示时，先按下方常见问题查看日志。
 
@@ -89,6 +89,8 @@ nativePC/
 双方输入 `/helpxdx status`，确认在同一集会所，身份分别为所长和队员，且功能已开启。
 
 新队员入场、重新开启跟随或处理完旧任务时，只要所长仍在待命，就能继续尝试。已提交的请求会继续等待进房结果。
+
+取消后即使任务栏已清空，游戏也可能仍显示你在任务房里（`HX109`）。请先等游戏退出原房间。若仍显示已有任务，可到任务板或接待员处查看。遇到 `HX208` 时请让所长继续待命，队员会自动重新核验场次。
 
 **右侧出现 HX 错误码怎么办？**
 

@@ -185,6 +185,15 @@ struct MenuScan {
     }
 };
 
+bool closedSelection(Address object) {
+    if (at<Address>(object) != base + questSelectTable ||
+        at<int>(object, 0x28F0) || at<Address>(object, 0x2980)) return false;
+    // A closed selector can retain the completed native 0 -> 2 -> 4 -> 5
+    // transition after cancellation. Intermediate and unknown steps still block.
+    const auto step = at<int>(object, 0x366C);
+    return step == 0 || step == 5;
+}
+
 // Use one classification for idle sampling, join checks, diagnostics and Back.
 // Never stop at the first save object: another protected window may follow.
 MenuScan scanMenus(Address manager, const Hunt* report = nullptr, Address joinedScreen = 0) {
@@ -208,11 +217,11 @@ MenuScan scanMenus(Address manager, const Hunt* report = nullptr, Address joined
             // A closed select window can remain registered even before a join.
             // Do not send Back to that window or to our own completion screen.
             if (name == "uGUIQuestSelect" && d.flags == 9 && d.param == 8 && !d.rno &&
-                (object == joinedScreen || (at<Address>(object) == base + questSelectTable &&
-                 !at<int>(object, 0x28F0) && !at<int>(object, 0x366C) && !at<Address>(object, 0x2980)))) {
+                (object == joinedScreen || closedSelection(object))) {
                 ++scan.closeableRows;
                 ++scan.backgroundRows;
-                if (verboseTraceEnabled() && report) logHunt(*report, "selection window 9/8/0 state=background");
+                if (verboseTraceEnabled() && report)
+                    logHunt(*report, "selection window 9/8/0 state=background step=%d", at<int>(object, 0x366C));
                 continue;
             }
             scan.classifyMenu(d, report);

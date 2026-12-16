@@ -360,6 +360,9 @@ void eligibilityDenial() {
         CHECK(t.follow.command(Command::On) == Notice::On);
         t.f.remote = event;
         CHECK(t.next().decision == OfferDecision::Ineligible);
+        ++t.f.remote->hunt.started;
+        CHECK(t.follow.ineligible(*t.f.remote));
+        CHECK(t.next().decision == OfferDecision::Ineligible);
         ++t.f.remote->issued;
         ++t.f.remote->pulse;
         CHECK(!t.follow.ineligible(*t.f.remote));
@@ -535,8 +538,11 @@ void group() {
     stale.remote->pulse = 101;
     CHECK(late.update(stale).action == Action::None);
     stale.remote->hunt.started++;
-    CHECK(late.update(stale).notice == Notice::Expired);
-    CHECK(late.update(stale).action == Action::Inspect);
+    stale.check = Check::Ready; // belongs to the old stamp
+    const auto correction = late.update(stale);
+    CHECK(correction.notice == Notice::None && correction.action != Action::Join);
+    CHECK(late.stage() == Stage::Inspecting && late.target() == stale.remote->hunt);
+    CHECK(!late.tracking(event));
     stale.tick += 10001;
     stale.check = Check::Ready;
     CHECK(late.update(stale).notice == Notice::Expired);

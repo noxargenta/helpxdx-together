@@ -1596,7 +1596,7 @@ void roomIdentity() {
         for (const auto& line : diagnostics) n += line.find(token) != std::string::npos;
         return n;
     };
-    // Cache changes after publication cannot replace the frozen broadcast.
+    // A verified correction survives a later cache miss during standby.
     step();
     observeSelection(net, 0);
     set(q, 0x54, 1u);
@@ -1610,10 +1610,10 @@ void roomIdentity() {
     ++other.started;
     cached(other);
     step(5000);
-    REQUIRE(broadcast && broadcast->sameEvent(original) && snapshot("host", other, "changed"));
+    REQUIRE(broadcast && broadcast->hunt == other && broadcast->issued == original.issued && snapshot("host", other, "changed"));
     blob.clear();
     step(5000);
-    REQUIRE(broadcast && broadcast->sameEvent(original) && logged("host room snapshot missing"));
+    REQUIRE(broadcast && broadcast->hunt == other && broadcast->issued == original.issued && logged("host room snapshot missing"));
     REQUIRE(requests == 0 && count("host room snapshot") == 3);
     resetHunter();
     step();
@@ -1986,6 +1986,8 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "prepare-transitions") == 0) { prepareTransitions(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "room-identity") == 0) { roomIdentity(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "host-identity") == 0) { hostIdentity(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "standby-stamp") == 0) { standbyStampReplay(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "late-stamp") == 0) { lateStampReplay(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "repeat-hunts") == 0) { repeatHunts(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "full-after-attempt") == 0) { fullAfterAttempt(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "network-replay") == 0) { networkReplay(); return 0; }

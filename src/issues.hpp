@@ -28,7 +28,7 @@ inline constexpr Issue SizeMissing{"HX204", "size_missing", "房间缺少记录�
 inline constexpr Issue SizeInvalid{"HX205", "size_invalid", "房间记录长度异常，无法核实场次。"};
 inline constexpr Issue DataMissing{"HX206", "data_missing", "房间没有返回任务记录，无法核实场次。"};
 inline constexpr Issue DataInvalid{"HX207", "data_invalid", "房间任务记录无法解码，无法核实场次。"};
-inline constexpr Issue StartChanged{"HX208", "start_changed", "同一房间的场次标记已变，已停止接取。"};
+inline constexpr Issue StartChanged{"HX208", "start_changed", "救援场次标记有变化，稍后将自动重新核验。"};
 inline constexpr Issue QuestChanged{"HX209", "quest_changed", "房间任务编号已变，已停止接取。"};
 inline constexpr Issue RecordInvalid{"HX210", "record_invalid", "房间的成员或任务数据无效，无法核实场次。"};
 inline constexpr Issue RoomInvalidated{"HX211", "room_invalidated", "提交前查房结果已失效，已停止接取。"};

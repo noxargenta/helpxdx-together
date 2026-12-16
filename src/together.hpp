@@ -41,7 +41,7 @@ struct Offer {
     Seconds issued{};
     Seconds pulse{};
     bool valid(const Party& party, Seconds = 0) const noexcept;
-    bool sameTarget(const Offer& other) const noexcept;
+    bool sameRoomQuest(const Offer& other) const noexcept;
     bool sameEvent(const Offer& other) const noexcept;
     bool operator==(const Offer&) const = default;
 };
@@ -54,7 +54,7 @@ std::optional<Offer> decode(std::string_view value) noexcept;
 
 enum class Notice { None, Boot, On, Off, Busy, Expired, Full, Failed, Joined, Unavailable,
                     PanelMissing, JoinDelayed, Residual };
-enum class Action { None, Inspect, CloseMenu, Join };
+enum class Action { None, Inspect, Recheck, CloseMenu, Join };
 enum class Stage { Idle, Inspecting, Submitted };
 enum class Check { Pending, Menu, Ready, Unavailable };
 
@@ -87,7 +87,9 @@ public:
     bool enabled() const noexcept { return enabled_; }
     Stage stage() const noexcept { return stage_; }
     Hunt target() const noexcept { return active_.hunt; }
-    bool tracking(const Offer& offer) const noexcept { return active_.sameEvent(offer); }
+    bool tracking(const Offer& offer) const noexcept {
+        return active_.sameEvent(offer) && active_.hunt.started == offer.hunt.started;
+    }
     bool ineligible(const Offer& offer) const noexcept;
     Notice command(Command cmd) noexcept;
     Step update(const Frame& frame) noexcept;
@@ -128,6 +130,7 @@ public:
     Change update(const Party& party, Seconds now, Ms tick, bool enabled,
                   bool inTarget, bool cancelled, Id verifiedStart = 0) noexcept;
     bool publishing() const noexcept { return published_.valid(); }
+    bool publicationDue(Ms tick) const noexcept;
     Hunt target() const noexcept { return publishing() ? published_ : selection_; }
     bool matchesSelection(Hunt hunt) const noexcept {
         return hunt == selection_ || (publishing() && hunt == published_);

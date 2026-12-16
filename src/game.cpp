@@ -428,14 +428,13 @@ void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancell
     if (!hunt.valid()) return;
     // standby() has confirmed the selected quest number and exact room. Read
     // that room only, without starting a Steam query or delaying the broadcast.
-    std::optional<QuestRecord> firstRoom;
+    std::optional<QuestRecord> room;
     Id verifiedStart{};
-    if (joined && !cancelled && !leader.publishing() && party.isHost() && follower.enabled()) {
-        firstRoom = readTarget(hunt.room);
-        if (firstRoom) {
-            const Hunt joinedHunt{hunt.room, firstRoom->start(), hunt.number};
-            const auto match = firstRoom->verify(joinedHunt);
-            if (match == Check::Ready) verifiedStart = joinedHunt.started;
+    if (joined && !cancelled && leader.publicationDue(tick) && party.isHost() && follower.enabled()) {
+        room = readTarget(hunt.room);
+        if (room) {
+            const Hunt joinedHunt{hunt.room, room->start(), hunt.number};
+            if (room->verify(joinedHunt) == Check::Ready) verifiedStart = joinedHunt.started;
         }
     }
     const bool wasPublishing = leader.publishing();
@@ -458,12 +457,17 @@ void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancell
     }
     const auto outgoing = leader.publishing() ? leader.target() : hunt;
     const auto offer = decode(change.value.data());
-    if (verboseTraceEnabled() && offer && offer->pulse == offer->issued) {
-        const char* source = !firstRoom ? "list_missing_cache" : !verifiedStart ? "list_invalid_cache" :
-            hunt == outgoing ? "room_match" : "room_corrected";
-        logHunt(outgoing, "host identity source=%s listed_sos=%08X event=%08X",
-                source, huntLabel(hunt), eventLabel(*offer));
-        roomSnapshot("host", hunt, firstRoom);
+    if (verboseTraceEnabled() && offer && (!wasPublishing || hunt != outgoing)) {
+        if (!wasPublishing) {
+            const char* source = !room ? "list_missing_cache" : !verifiedStart ? "list_invalid_cache" :
+                hunt == outgoing ? "room_match" : "room_corrected";
+            logHunt(outgoing, "host identity source=%s listed_sos=%08X event=%08X",
+                    source, huntLabel(hunt), eventLabel(*offer));
+        } else {
+            logHunt(outgoing, "host standby stamp corrected previous_sos=%08X event=%08X",
+                    huntLabel(hunt), eventLabel(*offer));
+        }
+        roomSnapshot("host", hunt, room);
     }
     if (!steam.write(party, change.value)) {
         if (!writeFailed) showIssue(outgoing, issues::BroadcastWrite);
@@ -480,7 +484,7 @@ void publish(const Party& party, Seconds now, Ms tick, bool joined, bool cancell
             logHunt(outgoing, "host published SOS selection_to_publish_ms=%llu event=%08X", elapsed, eventLabel(*offer));
         else if (verboseTraceEnabled() && (age == 5 || age == 10 || age % 30 == 0)) {
             logHunt(outgoing, "host heartbeat age_s=%u event=%08X", age, eventLabel(*offer));
-            roomSnapshot("host", outgoing, readTarget(outgoing.room));
+            if (hunt == outgoing) roomSnapshot("host", outgoing, room);
         }
     }
 }
@@ -1005,7 +1009,7 @@ void update() {
     const auto local = listening ? readiness(net, q) : Readiness{};
     frame.idle = local.ready();
     frame.residual = residualRequest(net, q, party, tick);
-    const bool sameEvent = frame.remote && follower.tracking(*frame.remote);
+    const bool exactTarget = frame.remote && follower.tracking(*frame.remote);
     const bool newOffer = frame.remote && (!lastOffer || !frame.remote->sameEvent(*lastOffer));
     if (newOffer) {
         const auto& o = *frame.remote;
@@ -1016,12 +1020,17 @@ void update() {
         logHunt(o.hunt, "follower received SOS valid=%d idle=%d event=%08X clock_check=off reason=%s",
                 o.valid(party), frame.idle, eventLabel(o), local.reason());
         if (!o.valid(party) && follower.stage() == Stage::Idle) showIssue(o.hunt, issues::BroadcastInvalid);
+    } else if (frame.remote && lastOffer && frame.remote->valid(party) && frame.remote->hunt != lastOffer->hunt) {
+        history.received = *frame.remote;
+        history.offeredAt.capture();
+        logHunt(frame.remote->hunt, "follower standby stamp corrected previous_sos=%08X event=%08X",
+                huntLabel(lastOffer->hunt), eventLabel(*frame.remote));
     }
     if (!frame.remote && !requestPending() && !followHunt().valid()) feedback = {};
     if (verboseTraceEnabled() && lastOffer && !frame.remote) logHunt(lastOffer->hunt, "leader offer no longer visible");
     lastOffer = frame.remote;
     if (!frame.idle) observeMenus({}, 0, tick);
-    if (follower.stage() == Stage::Inspecting && sameEvent &&
+    if (follower.stage() == Stage::Inspecting && exactTarget &&
         frame.remote->valid(party) && tick - lookup.began < lookupTimeout) {
         // Keep watching the frozen baseline even while waiting for a room callback.
         if (!lookup.saveChanged && !lookup.prepareChanged && tick - lookup.lastGuard >= 100) {
@@ -1125,7 +1134,7 @@ void update() {
                 issue = issues::BroadcastGone;
             } else if (!frame.remote->valid(party)) {
                 issue = issues::BroadcastInvalid;
-            } else if (!sameEvent) {
+            } else if (!lookup.offer.sameEvent(*frame.remote)) {
                 logHunt(target, "SOS stopped - leader target changed event=%08X", eventLabel(*frame.remote));
                 issue = issues::BroadcastReplaced;
             } else {
@@ -1138,6 +1147,7 @@ void update() {
                     issue = issues::Residual;
                 } else if (lookup.saveChanged) issue = issues::SaveChanged;
                 else if (lookup.prepareChanged) issue = issues::PrepareChanged;
+                else if (!exactTarget) issue = issues::StartChanged;
                 else {
                     issue = lookup.issue ? lookup.issue : issues::CheckTimeout;
                     if (lookup.waitingForScreen) logSelection(step.hunt, "timeout", findSelection(manager), tick - lookup.began);
@@ -1213,6 +1223,24 @@ void update() {
         {
             MenuDetail detail{};
             if (menuState(manager, &detail, &lookup.resident) == Menu::Wait) protectionChanged(detail);
+        }
+        break;
+    case Action::Recheck:
+        // Same room and invitation. Preserve the original inspection deadline,
+        // save/standby guards and query budget, discard the old authorization.
+        cancelBack();
+        lookup.hunt = step.hunt;
+        lookup.offer = *frame.remote;
+        history.attempted = step.hunt;
+        lookup.allowed = false;
+        lookup.record.reset();
+        lookup.received = 0;
+        lookup.startChanged = true;
+        if (!lookup.saveChanged && !lookup.prepareChanged && !lookup.deferred) {
+            lookup.issue = issues::StartChanged;
+            traceCheck("waiting to verify corrected room stamp");
+            lookup.mismatchQuery = lookup.totalQueries;
+            lookup.requeryPending = true;
         }
         break;
     case Action::CloseMenu:
