@@ -1,5 +1,6 @@
 #include "game.hpp"
 #include "frame_hook.hpp"
+#include "log_file.hpp"
 
 #include <safetyhook.hpp>
 #include <array>
@@ -125,12 +126,17 @@ bool install(SafetyHookInline& slot, Address site, Fn callback, Fn& original) {
     auto hook = SafetyHookInline::create(reinterpret_cast<Fn>(base + site), callback,
                                         SafetyHookInline::StartDisabled);
     if (!hook) {
+        if (site == sendText) log("chat command callback unavailable reason=create_failed");
         log("SafetyHook error code plus one", 1u + hook.error().type);
         return false;
     }
     slot = std::move(*hook);
     original = slot.original<Fn>();
-    return original && slot.enable() && slot.enabled();
+    if (original && slot.enable() && slot.enabled()) return true;
+    if (site == sendText)
+        log(original ? "chat command callback unavailable reason=enable_failed" :
+                       "chat command callback unavailable reason=original_missing");
+    return false;
 }
 
 bool installAt(Hooks& h, Address site) noexcept {
@@ -140,8 +146,10 @@ bool installAt(Hooks& h, Address site) noexcept {
     if (!base || !VirtualQuery(reinterpret_cast<const void*>(base + site), &page, sizeof(page)) ||
         reinterpret_cast<Address>(page.AllocationBase) != base || page.State != MEM_COMMIT ||
         (page.Protect & PAGE_GUARD) ||
-        !(page.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+        !(page.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+        if (site == sendText) log("chat command callback unavailable reason=entry_unavailable");
         return false;
+    }
     try {
         switch (site) {
         case mainBody: return prepareShared(h.shared, sharedUpdate) && h.shared.enable() && h.shared.enabled();
@@ -154,6 +162,7 @@ bool installAt(Hooks& h, Address site) noexcept {
         case cancelEntry: return observe(h.cancel, site, &observeCancellation);
         }
     } catch (...) {
+        if (site == sendText) log("chat command callback unavailable reason=install_exception");
         log("hook installation exception", static_cast<std::uint32_t>(site));
     }
     return false;
@@ -179,7 +188,7 @@ DWORD WINAPI initialize(void*) {
     });
     if (!features.commands) log("chat hook unavailable - do not send commands");
     if (!features.keyboard) log("close menus manually");
-    if (!recoveryObservers) log("manual recovery unavailable for pending requests");
+    if (!recoveryObservers) log("standby window rebind unavailable - incomplete selection, departure or cancel observation");
     logCapabilities();
     ready.store(true);
     if (!features.frames)
@@ -210,16 +219,7 @@ void log(const char* event, std::uint32_t code) noexcept {
     if (!dot || dot - path + 5 > MAX_PATH) return;
     wcscpy_s(dot, 5, L".log");
     AcquireSRWLockExclusive(&logLock);
-    FILE* file{};
-    if (!_wfopen_s(&file, path, L"ab") && file) {
-        SYSTEMTIME t{};
-        GetLocalTime(&t);
-        std::fprintf(file, "%04u-%02u-%02u %02u:%02u:%02u.%03u %s", t.wYear, t.wMonth, t.wDay,
-                     t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, event);
-        if (code) std::fprintf(file, " (0x%08X)", code);
-        std::fputs("\r\n", file);
-        std::fclose(file);
-    }
+    logfile::append(path, event, code);
     ReleaseSRWLockExclusive(&logLock);
 }
 

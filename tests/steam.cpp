@@ -37,7 +37,7 @@ Id me{}, owner = host.owner;
 std::string data;
 std::string metadata;
 Id requested{};
-bool available = true, failContext{}, failClock{};
+bool available = true, failContext{}, failClock{}, failRead{};
 int user, utils, matchmaking;
 unsigned contextCalls{}, getterCalls{};
 void* userPtr{&user};
@@ -86,6 +86,7 @@ FLAT Seconds SteamAPI_ISteamUtils_GetServerRealTime(void* p) {
 FLAT const char* SteamAPI_ISteamMatchmaking_GetLobbyMemberData(void* p, Id hall, Id member, const char* key) {
     CHECK(p == &matchmaking && hall == host.hall);
     CHECK(member == owner && std::strcmp(key, "helpxdx.together.v1") == 0);
+    if (failRead) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
     return metadata.c_str();
 }
 FLAT void SteamAPI_ISteamMatchmaking_SetLobbyMemberData(void* p, Id hall, const char* key, const char* value) {
@@ -152,8 +153,15 @@ int main() {
     owner += 4;
     auto changed = steam.party(host.hall);
     CHECK(!steam.read(changed)->valid(changed, now));
+    metadata[2] = '2';
+    CHECK(!steam.read(changed) && steam.readResult() == Steam::ReadResult::Incompatible);
+    metadata[2] = '1';
+    failRead = true;
+    CHECK(!steam.read(changed) && steam.readResult() == Steam::ReadResult::Fault);
+    failRead = false;
+    CHECK(steam.read(changed) && steam.readResult() == Steam::ReadResult::Ok);
     metadata += '!';
-    CHECK(!steam.read(changed));
+    CHECK(!steam.read(changed) && steam.readResult() == Steam::ReadResult::Malformed);
     metadata.assign(1000, '0');
     CHECK(!steam.read(changed));
     me = host.me;

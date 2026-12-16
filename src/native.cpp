@@ -51,6 +51,7 @@ struct State {
     unsigned selectionFlags{}, selectedQuest{}, category{}, joinKind{}, campSelected{};
     unsigned zone{}, mode{}, kind{}, page{}, mask{}, special{}, handled{}, request{}, rescue{}, flag{};
     Address screen{};
+    bool unnamed{};
     bool room{}, same{}, number{}, selected{}, callback{};
     bool operator==(const State&) const = default;
 };
@@ -78,8 +79,10 @@ State inspectState(Hunt hunt, Address net, Address q) {
         if ((features.host || features.follow) && s.same && s.number && s.questState == 1 && inTown())
             s.approvalState = fn<Byte (*)(Address)>(approval)(q);
     }
-    if (const auto ui = selectionScreen(singleton(gui))) {
+    const auto selection = findSelection(singleton(gui));
+    if (const auto ui = selection.object) {
         s.screen = ui;
+        s.unnamed = selection.unnamed != 0;
         s.selection = at<int>(ui, 0x28F0);
         s.substep = at<int>(ui, 0x366C);
         s.callback = at<Address>(ui, 0x2980) != 0;
@@ -139,20 +142,48 @@ struct Local {
     int index{}, category{};
     Resident resident{};
     Edges edges{};
-    Ms time{}, connected{}, visible{}, lastSample{}, lastWatch{}, cancelAt{}, lastGuard{};
+    Ms time{}, connected{}, visible{}, lastSample{}, lastWatch{}, lastGuard{};
     unsigned samples{}, calls{};
     int next{};
-    bool blocked{}, confirmed{}, cancelAllowed{};
-    bool sawRoom{}, sawPanel{}, changedTarget{}, dirtyStart{}, delayed{}, resetSent{}, resetHint{};
-    Ms stalledSince{};
-    unsigned stalledSamples{};
+    bool blocked{}, confirmed{};
+    bool sawRoom{}, sawPanel{}, changedTarget{}, dirtyStart{}, delayed{};
     Block guard{};
+    bool rebuilt{};
     Ms completionStart{};
     Address candidate{};
     Ms candidateSince{}, candidateLast{};
     unsigned candidateSamples{};
     Trace trace{};
 } local;
+
+// Main-thread diagnostics survive listener removal, leaving town and clearing
+// local state. Keep scalar observations only, never a live game object.
+struct JoinHistory {
+    Hunt hunt{};
+    const char* result{"waiting"};
+    const char* nativeReturn{"unknown"};
+    const char* cause{"none"};
+    int callback{}, approval{-1};
+    bool same{};
+    Ms duration{};
+} lastJoin;
+
+struct PanelHistory {
+    Hunt hunt{};
+    const char* result{"waiting"};
+    const char* method{"none"};
+    const char* cause{"none"};
+    bool active{}, rebuilt{}, confirmed{};
+    unsigned calls{};
+    int next{};
+    Ms duration{};
+} lastPanel;
+
+void rememberPanel(const State& state, Ms now, const char* result, const char* cause) {
+    const char* method = !state.screen ? "none" : state.unnamed ? "native_table" : "type_and_table";
+    lastPanel = {local.hunt, result, method, cause, state.ui.prepareActive(), local.rebuilt,
+                 local.confirmed, local.calls, local.next, now - local.connected};
+}
 
 struct HostTrace {
     Hunt hunt{};
@@ -211,7 +242,7 @@ struct Pending {
     unsigned cursor{};
     std::atomic<int>& outcome() { return slots[cursor % slots.size()]; }
     int loggedOutcome{};
-    bool detached{};
+    bool submitted{};
     int lastApproval{-2};
     int lastPhase{};
     Ms lastReport{};
@@ -236,22 +267,17 @@ void reportCallback(Ms now) {
     const int outcome = pending.outcome().load();
     if (!outcome || outcome == pending.loggedOutcome) return;
     pending.loggedOutcome = outcome;
+    if (pending.submitted) lastJoin.callback = outcome;
     logHunt(pending.hunt, "native join callback accepted=%d code=%d elapsed_ms=%llu",
             outcome > 0, (outcome > 0 ? outcome : -outcome) - 1,
             static_cast<unsigned long long>(now - pending.time));
 }
 
-void detachCallback(Address net) {
-    if (pending.net && net == pending.net && !pending.detached) {
-        fn<Subscribe>(removeCallback)(net, &pending.outcome(), &joined);
-        pending.detached = true;
-    }
-}
-
 void release(Address net) {
-    detachCallback(net);
+    if (pending.net && net == pending.net)
+        fn<Subscribe>(removeCallback)(net, &pending.outcome(), &joined);
     reportCallback(tickMs());
-    pending.detached = false;
+    pending.submitted = false;
     pending.net = 0;
     pending.q = 0;
     pending.hunt = {};
@@ -404,7 +430,7 @@ Readiness readiness(Address net, Address q) noexcept {
     state.selected = at<int>(q, 0x4C) != -1;
     state.rowSelected = at<int>(q, 0x12FF0) != -1;
     state.special = at<int>(q, 0xAE8C) != -1;
-    state.pending = pending.net != 0 || local.cancelAt != 0;
+    state.pending = pending.net != 0;
     state.questFlag = at<Byte>(q, 0xAE3B);
     state.networkState = at<int>(net, 0x53388);
     return state;
@@ -499,9 +525,17 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
     set<Byte>(net, 0x5837A2, 1);
     fn<Toggle>(markRescue)(net, true);
     attempted = true;
+    pending.submitted = true;
+    lastJoin = {hunt};
     const bool queued = fn<bool (*)(Address, unsigned, Id, bool)>(joinRoom)(net, 0, hunt.room, true);
+    lastJoin.nativeReturn = queued ? "queued" : "not_queued";
     if (!queued) {
         const auto state = inspectState(hunt, net, q);
+        lastJoin.result = "failed";
+        lastJoin.cause = "not_queued";
+        lastJoin.duration = tickMs() - pending.time;
+        lastJoin.same = state.same;
+        lastJoin.approval = state.approvalState;
         const bool rollback = !ownerChange(net, q, party) && !state.room && !state.ui.prepareActive() &&
                               !state.special && pending.outcome().load() <= 0 && !local.dirtyStart;
         watchResidue(tickMs());
@@ -522,6 +556,23 @@ bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const 
     logHunt(hunt, "native SOS join queued category=%d elapsed_ms=%llu", row.category,
             static_cast<unsigned long long>(tickMs() - pending.time));
     return true;
+}
+
+void logNativeHistory() noexcept {
+    if (lastJoin.hunt.valid()) {
+        const int outcome = lastJoin.callback;
+        logHunt(lastJoin.hunt, "status last_join=%s submitted=1 native_return=%s callback=%s callback_code=%d "
+                "room_match=%d approval=%d duration_ms=%llu cause=%s",
+                lastJoin.result, lastJoin.nativeReturn, outcome ? (outcome > 0 ? "accepted" : "rejected") : "not_seen",
+                (outcome > 0 ? outcome : -outcome) - 1, lastJoin.same, lastJoin.approval,
+                lastJoin.duration, lastJoin.cause);
+    } else logHunt({}, "last_join=not_seen submitted=0");
+    if (lastPanel.hunt.valid()) {
+        logHunt(lastPanel.hunt, "status last_panel=%s active=%d method=%s rebuilt=%d calls=%u next=%d "
+                "panel_confirmed=%d wait_ms=%llu cause=%s",
+                lastPanel.result, lastPanel.active, lastPanel.method, lastPanel.rebuilt, lastPanel.calls,
+                lastPanel.next, lastPanel.confirmed, lastPanel.duration, lastPanel.cause);
+    } else logHunt({}, "last_panel=not_seen");
 }
 
 bool requestPending() noexcept { return pending.net != 0; }
@@ -545,16 +596,16 @@ bool residualRequest(Address net, Address q, Party party, Ms now) {
 void logLocalState(Hunt hunt, Address net, Address q, const char* origin, Ms elapsed) {
     if (!verboseTraceEnabled()) return;
     if (std::string_view(origin) == "status") {
-        logHunt(hunt, "recovery delayed=%d pending=%d stalled_samples=%u saw_room=%d saw_panel=%d "
-                "changed_target=%d prior_flags=%d observers=%d residual=%d reset_pending=%d",
-                joinDelayed(), requestPending(), local.stalledSamples, local.sawRoom, local.sawPanel,
-                local.changedTarget, local.dirtyStart, recoveryObservers, residue.hunt.valid(), local.resetSent);
+        logHunt(hunt, "join delayed=%d pending=%d saw_room=%d saw_panel=%d "
+                "changed_target=%d prior_flags=%d observers=%d residual=%d",
+                joinDelayed(), requestPending(), local.sawRoom, local.sawPanel,
+                local.changedTarget, local.dirtyStart, recoveryObservers, residue.hunt.valid());
         if (hunt.valid() && hunt == local.hunt) {
             const auto now = tickMs();
             elapsed = now - local.time;
             logHunt(hunt, "status follow network_confirmed=%d panel_confirmed=%d calls=%u next=%d "
-                    "guard=%s cancel_pending=%d elapsed_ms=%llu", local.connected != 0, local.confirmed,
-                    local.calls, local.next, local.guard ? local.guard.reason : "none", local.cancelAt != 0, elapsed);
+                    "guard=%s elapsed_ms=%llu", local.connected != 0, local.confirmed,
+                    local.calls, local.next, local.guard ? local.guard.reason : "none", elapsed);
         } else if (hunt.valid() && hunt == hostTrace.hunt) elapsed = tickMs() - hostTrace.began;
     }
     writeState(hunt, inspectState(hunt, net, q), origin, elapsed);
@@ -578,7 +629,17 @@ void observeHost(Hunt hunt, Address net, Address q, Ms now) {
 Hunt followHunt() noexcept { return local.hunt.valid() ? local.hunt : hostTrace.hunt; }
 
 void stopTracking(Address net) {
-    if (pending.net) release(net);
+    if (pending.net) {
+        if (pending.submitted && !local.connected) {
+            lastJoin.result = "interrupted";
+            lastJoin.cause = "tracking_stopped";
+            lastJoin.duration = tickMs() - pending.time;
+        } else if (local.connected) {
+            lastPanel.result = "interrupted";
+            lastPanel.cause = "tracking_stopped";
+        }
+        release(net);
+    }
     local = {};
     hostTrace = {};
     residue = {};
@@ -626,7 +687,7 @@ int advanceOnce(Address ui, int phase) {
     }
 }
 
-Block verifyUi(const State& state, bool allowReplacement = false) {
+Block verifyUi(const State& state, bool allowReplacement) {
     if (!state.ui.valid || state.ui.prepare.instances != 1 ||
         state.ui.prepare.flags != 0xB || state.ui.prepare.param != 8 || state.ui.prepare.rno)
         return {NativeFailure::PanelPrepareBlocked, "prepare_not_idle"};
@@ -649,7 +710,7 @@ Block verifyUi(const State& state, bool allowReplacement = false) {
 
 // A menu rebuild can retire the original selection object during approval.
 // Only adopt a unique, repeatedly observed idle replacement before step zero.
-// A transition in progress, cancel and reset stay bound to the same object.
+// A transition in progress stays bound to the same object.
 Block panelGuard(const State& state, Ms now) {
     const bool replacing = state.screen != local.screen;
     const bool canReplace = !local.calls && !local.sawPanel && !local.changedTarget &&
@@ -669,7 +730,9 @@ Block panelGuard(const State& state, Ms now) {
     if (++local.candidateSamples < 3 || now - local.candidateSince < 300)
         return {NativeFailure::PanelSelectionChanged, "screen_stabilizing"};
     local.screen = state.screen;
+    local.rebuilt = true;
     local.candidate = 0;
+    logSelection(local.hunt, "rebuilt", findSelection(local.manager), now - local.connected);
     logHunt(local.hunt, "selection screen rebound stable_ms=%llu samples=%u wait_ms=%llu",
             now - local.candidateSince, local.candidateSamples, now - local.connected);
     return {};
@@ -715,7 +778,7 @@ JoinProgress preparePanel(Address net, Address q, Ms now, const State& state) {
         logHunt(local.hunt, "native standby not confirmed wait_ms=%llu calls=%u next=%d guard=%s rollback=0",
                 age, local.calls, local.next, local.guard ? local.guard.reason : "none");
         logLocalState(local.hunt, net, q, "panel_timeout", now - local.time);
-        logSelection(local.hunt, "panel_timeout", findSelection(local.manager));
+        logSelection(local.hunt, "panel_timeout", findSelection(local.manager), age);
         logMenuSnapshot(local.hunt, local.manager);
         release(net);
         return JoinProgress::Unconfirmed;
@@ -756,69 +819,22 @@ JoinProgress preparePanel(Address net, Address q, Ms now, const State& state) {
 }
 } // namespace
 
-namespace {
-// No UI or timeout heuristic is proof of failure. This only decides whether
-// to accept the player's explicit reset of our still unconfirmed request.
-const char* resetBlock(Address net, Address q, Party party, Ms now) {
-    if (!joinDelayed() || pending.hunt != local.hunt || local.cancelAt) return "no_delayed_request";
-    if (!recoveryObservers || !local.resident.window) return "missing_observers_or_save_sample";
-    if (now - local.time >= watchLimit || local.stalledSamples < 3 ||
-        !local.stalledSince || now - local.stalledSince < 2000) return "insufficient_evidence";
-    if (local.sawRoom || local.sawPanel || local.changedTarget || local.dirtyStart ||
-        local.confirmed || pending.outcome().load()) return "mixed_or_accepted";
-    if (const auto changed = ownerChange(net, q, party)) return changed.reason;
-    const auto state = inspectState(local.hunt, net, q);
-    if (state.room || state.phase != -1 || !requestMatches(net, local.hunt) ||
-        state.selection || state.substep || state.special) return "request_changed";
-    if (const auto guard = verifyUi(state)) return guard.reason;
-    return nullptr;
-}
-}
-
-bool resetAvailable(Address net, Address q, Party party, Ms now) {
-    return !resetBlock(net, q, party, now);
-}
-
-Notice resetFollow(Address net, Address q, Party party, Ms now, Ms issued) {
-    const char* reason = issued > now || now - issued > 2000 || issued < local.time ||
-        issued - local.time < joinTimeout ? "stale_or_early" : resetBlock(net, q, party, now);
-    if (!reason && (pending.outcome().load() || inSession(net, 0) || !requestMatches(net, local.hunt) ||
-                    ownerChange(net, q, party))) reason = "state_changed";
-    if (reason) {
-        logHunt(local.hunt, "manual reset refused reason=%s", reason);
-        return Notice::ResetRefused;
-    }
-    // Keep listening through the last check. A late success still belongs
-    // to this join, even if the reset command has already been queued.
-    const auto hunt = local.hunt;
-    if (resetBlock(net, q, party, now) || pending.outcome().load() || inSession(net, 0)) {
-        logHunt(hunt, "manual reset refused reason=late_change");
-        return Notice::ResetRefused;
-    }
-    detachCallback(net);
-    if (resetBlock(net, q, party, now) || inSession(net, 0) || pending.outcome().load()) {
-        // An in-flight result may arrive during removal. Keep polling the
-        // original request so a late approval can still reach standby.
-        logHunt(hunt, "manual reset refused reason=changed_during_detach");
-        local.changedTarget |= at<Id>(net, 0x53758) != local.hunt.room;
-        return Notice::ResetRefused;
-    }
-    release(net);
-    local.cancelAt = now;
-    local.resetSent = true;
-    watchResidue(now);
-    logHunt(hunt, "manual reset requested elapsed_ms=%llu", now - local.time);
-    fn<void (*)(Address)>(abortRequest)(q);
-    return Notice::ResetRequested;
-}
-
 JoinProgress pollJoin(Address net, Address q, Ms now, Party party) {
     failure = NativeFailure::None;
     if (!pending.net) return JoinProgress::None;
     const auto elapsed = now - pending.time;
     reportCallback(now);
-    const auto fail = [&](NativeFailure detail) {
+    const auto fail = [&](NativeFailure detail, const char* cause) {
         failure = detail;
+        if (pending.submitted && !local.connected) {
+            lastJoin.result = "failed";
+            lastJoin.cause = cause;
+            lastJoin.duration = elapsed;
+        } else if (local.connected) {
+            lastPanel.result = "interrupted";
+            lastPanel.cause = cause;
+            lastPanel.duration = now - local.connected;
+        }
         if (!local.connected) watchResidue(now);
         release(net);
         local = {};
@@ -827,33 +843,45 @@ JoinProgress pollJoin(Address net, Address q, Ms now, Party party) {
     if (const auto reason = ownerChange(net, q, party)) {
         logHunt(pending.hunt, "native join stopped - %s elapsed_ms=%llu", reason.reason, elapsed);
         logLocalState(local.hunt, net, q, "interrupted", elapsed);
-        return fail(reason.detail);
+        return fail(reason.detail, reason.reason);
     }
     const auto s = inspectState(local.hunt, net, q);
+    if (pending.submitted && !local.connected) {
+        lastJoin.duration = elapsed;
+        lastJoin.same = s.same;
+        lastJoin.approval = s.approvalState;
+    }
     local.trace.sample(local.hunt, s, "follower", now, local.time);
     local.sawRoom |= s.room;
     local.sawPanel |= s.ui.prepareActive();
     const auto expected = at<Id>(net, 0x53758);
     local.changedTarget |= expected && expected != local.hunt.room;
-    if (!s.room && !pending.outcome().load() && s.phase == -1 && requestMatches(net, local.hunt)) {
-        if (!local.stalledSince) local.stalledSince = now;
-        ++local.stalledSamples;
-    } else {
-        local.stalledSince = 0;
-        local.stalledSamples = 0;
-    }
     if (s.room && !s.same) {
         logHunt(pending.hunt, "native join stopped - different room elapsed_ms=%llu", elapsed);
-        return fail(NativeFailure::DifferentRoom);
+        return fail(NativeFailure::DifferentRoom, "different_room");
     }
     if (s.same && s.rescue && s.approvalState == 2 && s.phase == 1 && pending.outcome().load() >= 0) {
-        local.cancelAllowed = pending.outcome().load() > 0;
-        return preparePanel(net, q, now, s);
+        if (pending.submitted && !local.connected) {
+            lastJoin.result = "confirmed";
+            lastJoin.cause = "none";
+        }
+        const auto result = preparePanel(net, q, now, s);
+        const bool timeout = result == JoinProgress::Unconfirmed;
+        const char* cause = local.confirmed ? "none" : (local.guard && !local.visible) ?
+            local.guard.reason : timeout ? "panel_not_visible" : "waiting_for_panel";
+        rememberPanel(s, now, local.confirmed ? "confirmed" : timeout ? "unconfirmed" : "waiting", cause);
+        if (local.confirmed || timeout) {
+            logHunt(local.hunt, "standby panel result=%s active=%d method=%s rebuilt=%d panel_confirmed=%d "
+                    "calls=%u next=%d wait_ms=%llu cause=%s", lastPanel.result, lastPanel.active,
+                    lastPanel.method, lastPanel.rebuilt, lastPanel.confirmed,
+                    lastPanel.calls, lastPanel.next, lastPanel.duration, cause);
+        }
+        return result;
     }
     if (local.connected) {
         // Never drive the completion routine again if approval or SOS identity regresses.
         logHunt(local.hunt, "native join stopped - approval changed rollback=0 elapsed_ms=%llu", elapsed);
-        return fail(NativeFailure::ApprovalChanged);
+        return fail(NativeFailure::ApprovalChanged, "approval_changed");
     }
     const auto status = s.approvalState;
     const auto phase = status > 0 ? s.phase : -1;
@@ -864,20 +892,24 @@ JoinProgress pollJoin(Address net, Address q, Ms now, Party party) {
             !local.dirtyStart && !local.changedTarget && !s.special && requestMatches(net, local.hunt);
         logHunt(pending.hunt, "native SOS join rejected reason=%s approval=%d phase=%d elapsed_ms=%llu rollback=%d",
                 denied ? "approval" : "callback", status, phase, elapsed, owned);
-        fail(denied ? NativeFailure::ApprovalDenied : NativeFailure::CallbackRejected);
+        fail(denied ? NativeFailure::ApprovalDenied : NativeFailure::CallbackRejected,
+             denied ? "approval_denied" : "callback_rejected");
         if (owned && pending.outcome().load() < 0 && !inSession(net, 0))
             fn<void (*)(Address)>(abortRequest)(q);
         return JoinProgress::Failed;
     }
     if (elapsed >= watchLimit) {
         logHunt(pending.hunt, "recovery watch expired rollback=0 elapsed_ms=%llu", elapsed);
-        return fail(NativeFailure::WatchExpired);
+        return fail(NativeFailure::WatchExpired, "watch_expired");
     }
     if (elapsed >= joinTimeout && !local.delayed) {
         local.delayed = true;
-        local.resetHint = resetAvailable(net, q, party, now);
+        if (pending.submitted) {
+            lastJoin.result = "delayed";
+            lastJoin.cause = "join_timeout";
+        }
         logHunt(pending.hunt, "native SOS status timed out room_match=%d approval=%d phase=%d rollback=0 elapsed_ms=%llu "
-                "reset_available=%d target_match=%d", s.same, status, phase, elapsed, local.resetHint,
+                "target_match=%d", s.same, status, phase, elapsed,
                 expected == local.hunt.room);
         logLocalState(local.hunt, net, q, "delayed", elapsed);
         return JoinProgress::Delayed;
@@ -894,31 +926,8 @@ JoinProgress pollJoin(Address net, Address q, Ms now, Party party) {
 }
 
 Notice observeFollow(Address net, Address q, Party party, Ms now) {
-    if (joinDelayed() && !local.resetHint && resetAvailable(net, q, party, now)) {
-        local.resetHint = true;
-        logHunt(local.hunt, "recovery manual reset now available");
-        return Notice::ResetAvailable;
-    }
     if (!local.hunt.valid() || pending.net) return Notice::None;
     const auto age = now - local.time;
-    if (local.cancelAt) {
-        const bool valid = q && net && q == local.q && net == local.net && local.hunter == hunterNow() &&
-                           party == local.party && inTown() && at<unsigned>(singleton(area), 0xD328) == local.zone;
-        const bool reset = local.resetSent;
-        const bool cleared = valid && !at<int>(q, 0x54) && currentNumber(q) == 0xFFFFFFFFu &&
-                             !inSession(net, 0) && (!reset || (!at<Byte>(net, 0x5837A2) &&
-                             !at<Byte>(net, 0x5837C9) && !at<Byte>(net, 0x549D5)));
-        if (valid && !cleared && now - local.cancelAt < 5000 && party == local.party &&
-            (currentNumber(q) == local.hunt.number || currentNumber(q) == 0xFFFFFFFFu))
-            return Notice::None;
-        logHunt(local.hunt, "manual %s finished cleared=%d elapsed_ms=%llu",
-                reset ? "reset" : "cancel", cleared, now - local.cancelAt);
-        if (valid && !cleared && !inSession(net, 0)) watchResidue(now);
-        logLocalState(local.hunt, net, q, "cancel_result", age);
-        local = {};
-        if (reset) return cleared ? Notice::ResetDone : Notice::ResetUnconfirmed;
-        return cleared ? Notice::Cancelled : Notice::CancelUnconfirmed;
-    }
     const auto reason = ownerChange(net, q, party);
     if (reason || age >= watchLimit) {
         if constexpr (verboseTrace) logHunt(local.hunt, "follow watch ended reason=%s elapsed_ms=%llu",
@@ -930,42 +939,12 @@ Notice observeFollow(Address net, Address q, Party party, Ms now) {
         const auto s = inspectState(local.hunt, net, q);
         local.trace.sample(local.hunt, s, local.confirmed ? "post_standby" : "post_timeout", now, local.time);
         if (!local.confirmed && panelReady(now, s)) {
+            rememberPanel(s, now, "confirmed", "late_panel");
             logHunt(local.hunt, "late_panel result=standby elapsed_ms=%llu", age);
             return Notice::Joined;
         }
     }
     return Notice::None;
-}
-
-bool canOfferCancel() noexcept {
-    return recoveryObservers && local.hunt.valid() && local.cancelAllowed && !local.confirmed && !local.cancelAt && !pending.net;
-}
-
-Notice cancelFollow(Address net, Address q, Party party, Ms now, Ms issued) {
-    const auto hunt = local.hunt;
-    const char* reason = nullptr;
-    if (!hunt.valid() || !local.connected || !local.cancelAllowed || pending.net) reason = "no_completed_follow";
-    else if (local.confirmed) reason = "use_original_panel";
-    else if (!recoveryObservers) reason = "missing_observers";
-    else if (local.cancelAt) reason = "already_requested";
-    else if (issued < local.connected || issued > now || now - issued > 2000) reason = "stale_command";
-    else if (const auto changed = ownerChange(net, q, party)) reason = changed.reason;
-    else if (!standby(net, q, hunt) || fn<bool (*)(Address)>(localOwnsQuest)(net))
-        reason = "no_matching_sos";
-    else if (at<unsigned>(q, 0x131FC) == 1) reason = "special_save_pending";
-    else {
-        const auto state = inspectState(hunt, net, q);
-        if (state.ui.prepareActive()) reason = "use_original_panel";
-        else if (const auto guard = verifyUi(state)) reason = guard.reason;
-    }
-    if (reason) {
-        logHunt(hunt, "manual cancel refused reason=%s", reason);
-        return Notice::CancelRefused;
-    }
-    local.cancelAt = now;
-    logHunt(hunt, "manual cancel requested room_match=1 elapsed_ms=%llu", now - local.time);
-    fn<void (*)(Address)>(abortRequest)(q);
-    return Notice::CancelRequested;
 }
 
 } // namespace together::mhw

@@ -23,7 +23,7 @@ bool liveReplay(std::string_view mode) {
             approvalReceived();
             REQUIRE(broadcast);
             const auto original = *broadcast;
-            for (int j = 0; j < 70; ++j) step(1000);
+            for (int j = 0; j < 600; ++j) step(1000);
             REQUIRE(broadcast && broadcast->sameEvent(original) && broadcast->pulse != original.pulse);
             // The game can leave the previous standby fields in place for one frame.
             if (i == 0) ++departureEvents;
@@ -54,6 +54,7 @@ bool liveReplay(std::string_view mode) {
             REQUIRE(requestPending() && cb);
             approvalReceived();
             REQUIRE(!requestPending() && logged("result=standby"));
+            broadcast.reset();
             resetHunter();
             step();
         }

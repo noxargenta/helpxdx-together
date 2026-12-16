@@ -11,7 +11,7 @@ using Id = std::uint64_t;
 using Ms = std::uint64_t;
 using Seconds = std::uint32_t;
 
-enum class Command { Other, On, Off, Status, Cancel, Reset };
+enum class Command { Other, On, Off, Status, Removed };
 inline constexpr Ms lookupTimeout = 10000;
 inline constexpr Ms joinTimeout = 30000;
 Command parseCommand(std::string_view text) noexcept;
@@ -53,9 +53,7 @@ Wire encode(const Offer& offer) noexcept;
 std::optional<Offer> decode(std::string_view value) noexcept;
 
 enum class Notice { None, Boot, On, Off, Busy, Expired, Full, Failed, Joined, Unavailable,
-                    PanelMissing, CancelRequested, CancelRefused, Cancelled, CancelUnconfirmed,
-                    JoinDelayed, ResetAvailable, ResetRefused, ResetIdle, ResetRequested,
-                    ResetDone, ResetUnconfirmed, Residual };
+                    PanelMissing, JoinDelayed, Residual };
 enum class Action { None, Inspect, CloseMenu, Join };
 enum class Stage { Idle, Inspecting, Submitted };
 enum class Check { Pending, Menu, Ready, Unavailable };
@@ -72,9 +70,10 @@ struct Frame {
     bool panelMissing{};
     bool delayed{};
     bool residual{};
+    bool ineligible{};
 };
 
-enum class OfferDecision { None, PresentOnEntry, AlreadyHandled, Older, InProgress, Busy, Reselected };
+enum class OfferDecision { None, Older, InProgress, Busy, Reselected, Ineligible, RetryDelay };
 
 struct Step {
     Action action{};
@@ -89,6 +88,7 @@ public:
     Stage stage() const noexcept { return stage_; }
     Hunt target() const noexcept { return active_.hunt; }
     bool tracking(const Offer& offer) const noexcept { return active_.sameEvent(offer); }
+    bool ineligible(const Offer& offer) const noexcept;
     Notice command(Command cmd) noexcept;
     Step update(const Frame& frame) noexcept;
     void submitted(bool ok) noexcept;
@@ -97,11 +97,15 @@ public:
         if (stage_ == Stage::Submitted && !rejected_) stage_ = Stage::Inspecting;
     }
 private:
-    Offer* previous(const Offer& offer) noexcept;
-    void consume(const Offer& offer) noexcept;
+    struct Attempt {
+        Offer offer{};
+        Ms retryAt{};
+        bool ineligible{};
+    };
+    Attempt* previous(const Offer& offer) noexcept;
+    Step failed(const Frame& frame, Notice result) noexcept;
     Step finish(Notice result) noexcept;
     bool enabled_ = true;
-    bool reset_ = true;
     bool rejected_{};
     Party party_{};
     Stage stage_{};
@@ -109,7 +113,7 @@ private:
     Ms since_{};
     Ms nextClose_{};
     Seconds latestIssued_{};
-    std::array<Offer, 64> history_{};
+    std::array<Attempt, 64> history_{};
     unsigned cursor_{};
 };
 

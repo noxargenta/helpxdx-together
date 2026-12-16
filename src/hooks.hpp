@@ -26,7 +26,7 @@ void attachHooks(Install install) noexcept {
     const bool depart = install(departEntry);
     const bool cancel = install(cancelEntry);
     features = {frames, commands, frames && selection, frames && record, keyboardHook};
-    // Manual recovery needs evidence that no other selection or departure occurred.
+    // Window rebinding requires observation of selections, departures and cancellations.
     recoveryObservers = features.follow && selection && depart && cancel;
 }
 

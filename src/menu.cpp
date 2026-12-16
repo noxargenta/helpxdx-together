@@ -290,7 +290,10 @@ SelectionWindow findSelection(Address manager) noexcept {
         for (unsigned j = 0; j < i; ++j) {
             if (list[j] == obj) { duplicate = true; break; }
         }
-        if (duplicate) continue;
+        if (duplicate) {
+            ++result.duplicates;
+            continue;
+        }
         if (matches) ++result.named;
         if (original) {
             ++result.tables;
@@ -306,9 +309,14 @@ SelectionWindow findSelection(Address manager) noexcept {
     return result;
 }
 
-void logSelection(Hunt hunt, const char* phase, const SelectionWindow& selection) noexcept {
-    logHunt(hunt, "selection screen %s reason=%s named=%u native_tables=%u unnamed=%u conflicts=%u",
-            phase, selection.reason(), selection.named, selection.tables, selection.unnamed, selection.conflicts);
+void logSelection(Hunt hunt, const char* phase, const SelectionWindow& selection, Ms elapsed) noexcept {
+    logHunt(hunt, "selection screen %s reason=%s method=%s name_readable=%d table_match=%d "
+                  "candidates=%u duplicates=%u named=%u native_tables=%u unnamed=%u conflicts=%u "
+                  "wait_ms=%llu result=%s",
+            phase, selection.reason(), selection.method(), selection.named || selection.conflicts,
+            selection.tables != 0, selection.candidates(), selection.duplicates, selection.named,
+            selection.tables, selection.unnamed, selection.conflicts, elapsed,
+            selection.object ? "identified" : "unavailable");
 }
 
 // Main-thread observation only, outside of a follow attempt. An incoming offer

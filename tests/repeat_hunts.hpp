@@ -67,15 +67,15 @@ void repeatHunts() {
         REQUIRE(logged("result=standby") && !requestPending() && !cb);
         REQUIRE(at<Id>(net, 0x53748) == published.hunt.room && currentNumber(q) == published.hunt.number);
 
-        // Leave standby manually while valid heartbeats continue. No second
-        // query or native join is permitted for this publication.
+        // Recheck this same invitation after manual cancellation. Hold the
+        // original save-window guard until a valid baseline is available.
         const auto sent = requests;
         resetHunter();
         addWindow(0, "uGUICommonSaveLoad");
         set(prepare, 0x14, 0xBu);
         for (unsigned n = 0; n < 45; ++n) step(100);
         REQUIRE(broadcast && broadcast->sameEvent(published) && broadcast->valid(member, secondsNow()));
-        REQUIRE(requests == sent && joins == expected && accepts == expected && !requestPending());
+        REQUIRE(requests == sent + 1 && joins == expected && accepts == expected && !requestPending());
         REQUIRE(!cancels && !backPulseCount());
         std::printf("round=%u sos=%08X aligned=%d joins=%u standby=1 duplicate_joins=0\n",
                     i + 1, huntLabel(sos), listedStart != sos.started, joins);

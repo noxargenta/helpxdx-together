@@ -37,6 +37,7 @@ void transientFaults(std::string_view scenario) {
         REQUIRE(messages.size() == 1 && priority.back());
         REQUIRE(messages.back() == "[helpxdx-together] 已跟随所长接取救援任务，请自行确认出发。");
         ++completed;
+        broadcast.reset();
         resetHunter();
         step();
     }

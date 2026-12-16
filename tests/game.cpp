@@ -208,7 +208,7 @@ void initialize() {
     set<BYTE>(keyboard, 0x39, 27);
     resetHunter();
 }
-void fixture(unsigned used = 1) {
+void fixture(unsigned used = 1, BYTE capacity = 4) {
     std::array<unsigned char, 255> b{};
     for (unsigned j = 0; j < used; ++j) {
         b[1 + 47 * j] = 'A';
@@ -217,7 +217,7 @@ void fixture(unsigned used = 1) {
     for (int i = 0; i < 4; ++i) b[192 - i] = BYTE(sos.number >> (8 * i));
     for (int i = 0; i < 8; ++i) b[212 - i] = BYTE(sos.started >> (8 * i));
     b[204] = 1;
-    b[249] = 4;
+    b[249] = capacity;
     constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     blob.clear();
     for (std::size_t i = 0; i < 253; i += 3) {
@@ -262,6 +262,7 @@ void approvalReceived() {
     else showStablePanel();
 }
 #include "live_replay.hpp"
+#include "rejoin.hpp"
 
 void observe() {
     set<Address>(manager, 0x13FD0, 0);
@@ -329,16 +330,19 @@ void follow() {
     REQUIRE(messages.size() == before + 1);
     REQUIRE(messages.back() == "[helpxdx-together] 已跟随所长接取「黑龙」，请自行确认出发。");
     REQUIRE(!requestPending() && !cb);
-    resetHunter();
+    // A successful, still active quest prevents duplicate submissions.
     step();
     step(1000);
-    REQUIRE(joins == 1);
+    REQUIRE(joins == 1 && currentNumber(q) == sos.number);
+    broadcast.reset();
+    resetHunter();
     // The 4/4 success and rejection paths run in fullAfterAttempt().
     set(q, 0x54, 1u);
     set(q, 0x4C, 1234u);
     announce();
     step(150);
     REQUIRE(joins == 1 && currentNumber(q) == 1234);
+    broadcast.reset();
     resetHunter();
     step();
     REQUIRE(joins == 1);
@@ -358,12 +362,11 @@ void follow() {
     announce();
     step(200);
     REQUIRE(requests == queryCount && joins == 1);
+    allow = false;
     command(Command::On);
     step();
-    step(200);
+    REQUIRE(requests == queryCount + 1);
     REQUIRE(joins == 1);
-    allow = false;
-    announce();
     step(200);
     REQUIRE(joins == 1 && messages.back().find("参加条件") != std::string::npos);
     REQUIRE(logged("native quest eligibility rejected code=0x000002C8 category=3"));
@@ -395,6 +398,7 @@ void follow() {
 }
 
 void safeguards() {
+    broadcast.reset();
     resetHunter();
     const auto baseJoins = joins;
     auto before = messages.size();
@@ -422,6 +426,7 @@ void safeguards() {
     set(q, 0x54, 1u);
     step(180);
     REQUIRE(currentNumber(q) == 56789 && joins == baseJoins);
+    broadcast.reset();
     resetHunter();
     step();
     REQUIRE(joins == baseJoins);
@@ -440,6 +445,7 @@ void safeguards() {
     keyboardUpdated(keyboard);
     REQUIRE(at<unsigned>(keyboard, 0x178) == 0);
     step();
+    broadcast.reset();
     command(Command::On);
     step();
     resetHunter();
@@ -488,12 +494,14 @@ void safeguards() {
     REQUIRE(requestPending() && cancels == aborted);
     step(15000);
     REQUIRE(requestPending() && joinDelayed() && cancels == aborted);
+    broadcast.reset();
     resetHunter();
     step();
     REQUIRE(!requestPending() && !cb);
     announce();
     step(150);
     fixture(4);
+    REQUIRE(requestPending() && cb);
     cb(who, false, 0);
     step();
     REQUIRE(!requestPending() && messages.back().find("人数已满") != std::string::npos);
@@ -634,6 +642,7 @@ void residentWindow() {
         for (unsigned i = 0; i < 60; ++i) step(100);
     };
     for (unsigned round = 1; round <= 2; ++round) {
+        broadcast.reset();
         resetHunter();
         normalWindow();
         townWait();
@@ -955,6 +964,7 @@ void transientChecks() {
         dispatched(++success);
         approvalReceived();
         REQUIRE(logged("result=standby"));
+        broadcast.reset();
         resetHunter();
         for (int i = 0; i < 5; ++i) step(100);
         REQUIRE(joins == success);
@@ -971,6 +981,7 @@ void transientChecks() {
     set(q, 0x4C, 9999);
     step(200);
     REQUIRE(logged("reason=existing_quest") && currentNumber(q) == 9999);
+    broadcast.reset();
     resetHunter();
     step();
     REQUIRE(joins == success);
@@ -1112,7 +1123,6 @@ void statusCheck() {
     REQUIRE(requests == 0 && joins == 0 && !requestPending());
     command(Command::On);
     step();
-    announce();
     freshRoom = false;
     command(Command::Status);
     step(100);
@@ -1153,6 +1163,7 @@ void multiWindow() {
     REQUIRE(logged("flags=B param=8 rno=0 state=resident"));
     REQUIRE(logged("accepted=1") && logged("room members=1 capacity=4"));
     approvalReceived();
+    broadcast.reset();
     resetHunter();
     menu("uGUICommonSaveLoad");
     registerSave(1, object, 0xBu, 8);
@@ -1305,6 +1316,7 @@ void prepareTransitions() {
             dispatched(++submitted);
             approvalReceived();
             REQUIRE(logged("result=standby") && !requestPending());
+            broadcast.reset();
             resetHunter();
             wait(4);
             REQUIRE(joins == submitted && accepts == submitted && !backPulseCount());
@@ -1435,6 +1447,7 @@ void backgroundMenus() {
             dispatched(before + 1);
             approvalReceived();
             REQUIRE(logged("result=standby") && !requestPending());
+            broadcast.reset();
             resetHunter();
             advance(5);
             REQUIRE(joins == before + 1 && accepts == joins && backPulseCount() == 1);
@@ -1480,6 +1493,7 @@ void menuIdentity() {
         dispatched(expected);
         approvalReceived();
         REQUIRE(logged("result=standby") && !requestPending());
+        broadcast.reset();
         resetHunter();
         advance(5);
         REQUIRE(joins == expected && accepts == expected && !backPulseCount());
@@ -1555,6 +1569,7 @@ void followerReplay() {
         REQUIRE(!logged("closing menu") && !logged("waiting for window"));
         approvalReceived();
         REQUIRE(logged("result=standby"));
+        broadcast.reset();
         resetHunter();
         for (unsigned i = 0; i < 20; ++i) step(100);
         REQUIRE(joins == before + 1 && accepts == joins && !requestPending() && !backPulseCount());
@@ -1922,6 +1937,10 @@ int main(int argc, char** argv) {
     recoveryObservers = true;
     if (argc == 2 && std::string_view(argv[1]) == "interfaces") { interfaceMatrix(); return 0; }
     initialize();
+    if (argc == 2 && std::string_view(argv[1]).starts_with("rejoin-")) {
+        REQUIRE(replayRejoin(std::string_view(argv[1]).substr(7)));
+        return 0;
+    }
     if (argc == 2 && liveReplay(argv[1])) return 0;
     if (argc == 2 && std::string_view(argv[1]) == "selection-demo") { selectionDemo(); return 0; }
     if (argc == 2 && std::string_view(argv[1]) == "selection-fallback") { selectionFallback(); return 0; }
@@ -1971,7 +1990,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "full-after-attempt") == 0) { fullAfterAttempt(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "network-replay") == 0) { networkReplay(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "join-recovery") == 0) { joinRecovery(); return 0; }
-    if (argc == 2 && std::strcmp(argv[1], "reset-guards") == 0) { resetGuards(); return 0; }
+    if (argc == 2 && std::strcmp(argv[1], "delayed-guards") == 0) { delayedGuards(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "changing-state") == 0) { changingState(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "transient") == 0) { transientChecks(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "multi-window") == 0) { multiWindow(); return 0; }

@@ -61,8 +61,9 @@ void networkReplay() {
         broadcast = Offer{host.hall, host.owner, sos, secondsNow(), secondsNow()};
         if (i == 3) REQUIRE(prior.hunt == sos && prior.issued < broadcast->issued);
         prior = *broadcast;
+        const auto previous = requests;
         step();
-        REQUIRE(requests == i + 1 && roomRead == sos.room);
+        REQUIRE(requests == previous + 1 && roomRead == sos.room);
         REQUIRE(logged("net_state=2 reason=clear net_advisory=1") && logged("selection window 9/8/0 state=background"));
         step(250);
         dispatched(i + 1);
@@ -79,16 +80,16 @@ void networkReplay() {
         REQUIRE(logged("result=standby") && !requestPending() && !cb);
         REQUIRE(currentNumber(q) == sos.number && at<Id>(net, 0x53748) == sos.room);
 
-        // Manual cancellation restores the same idle screen and network
-        // value. Leave the original signal visible while the UI stabilizes.
+        // A still-broadcast SOS must start a fresh lookup after cancellation.
+        // Keep the original guard against unstable save windows.
         ++cancelEvents;
         restoreLobby();
         for (int n = 0; n < 40; ++n) step(100);
         REQUIRE(broadcast && broadcast->sameEvent(prior) && broadcast->valid(member, secondsNow()));
         REQUIRE(!followHunt().valid() && !requestPending() && !cb);
-        REQUIRE(requests == i + 1 && joins == i + 1 && accepts == i + 1);
+        REQUIRE(requests == previous + 2 && joins == i + 1 && accepts == i + 1);
         REQUIRE(!cancels && !backPulseCount() && !onlineQuest);
-        std::printf("round=%u quest=%u net_state=2 queries=1 joins=1 standby=1 duplicate_joins=0\n",
+        std::printf("round=%u quest=%u net_state=2 queries=2 joins=1 standby=1 duplicate_joins=0\n",
                     i + 1, sos.number);
         broadcast.reset();
         step(100);

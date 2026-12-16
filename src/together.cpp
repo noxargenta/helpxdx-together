@@ -15,6 +15,8 @@ bool individual(Id id) noexcept {
 }
 
 constexpr Ms heartbeatInterval = 1000;
+// Leave room for the unchanged 3 s save-window sample between attempts.
+constexpr Ms retryDelay = 4500;
 constexpr char tag[] = "HX1";
 constexpr char hex[] = "0123456789abcdef";
 
@@ -45,8 +47,7 @@ Command parseCommand(std::string_view text) noexcept {
     if (text == "on") return Command::On;
     if (text == "off") return Command::Off;
     if (text == "status") return Command::Status;
-    if (text == "cancel") return Command::Cancel;
-    if (text == "reset") return Command::Reset;
+    if (text == "cancel" || text == "reset") return Command::Removed;
     return Command::Other;
 }
 
@@ -60,7 +61,7 @@ bool Hunt::valid() const noexcept {
 
 bool Offer::valid(const Party& party, Seconds) const noexcept {
     return party.valid() && !party.isHost() && party.hall == hall && party.owner == owner &&
-           hunt.valid() && hunt.room != hall && issued && issued <= pulse;
+           hunt.valid() && hunt.room != hall && issued;
 }
 
 bool Offer::sameTarget(const Offer& other) const noexcept {
@@ -97,34 +98,34 @@ std::optional<Offer> decode(std::string_view value) noexcept {
 
 Notice Follower::command(Command cmd) noexcept {
     if (cmd != Command::On && cmd != Command::Off) return Notice::None;
-    bool turnOn = cmd == Command::On;
-    if (enabled_ != turnOn) {
-        reset_ = true;
-        enabled_ = turnOn;
-        finish(Notice::None);
-    }
+    enabled_ = cmd == Command::On;
+    if (!enabled_ && stage_ == Stage::Inspecting) finish(Notice::None);
     return enabled_ ? Notice::On : Notice::Off;
 }
 
-Offer* Follower::previous(const Offer& offer) noexcept {
+Follower::Attempt* Follower::previous(const Offer& offer) noexcept {
     for (auto& old : history_)
-        if (old.sameTarget(offer)) return &old;
+        if (old.offer.sameTarget(offer)) return &old;
     return nullptr;
 }
 
-void Follower::consume(const Offer& offer) noexcept {
-    if (!offer.issued) return;
-    if (auto old = previous(offer)) {
-        if (offer.issued > old->issued) *old = offer;
-    } else {
-        history_[cursor_++ % history_.size()] = offer;
+bool Follower::ineligible(const Offer& offer) const noexcept {
+    for (const auto& old : history_)
+        if (old.ineligible && old.offer.sameEvent(offer)) return true;
+    return false;
+}
+
+Step Follower::failed(const Frame& frame, Notice result) noexcept {
+    // Bind the result to the request, even if a new broadcast is now visible.
+    if (auto old = previous(active_)) {
+        old->ineligible = frame.ineligible;
+        old->retryAt = frame.tick + retryDelay;
     }
+    return finish(result);
 }
 
 Step Follower::finish(Notice result) noexcept {
     Step s{Action::None, result, active_.hunt};
-    // Only terminal decisions close an attempt. A temporary wait stays active.
-    consume(active_);
     active_ = {};
     stage_ = Stage::Idle;
     rejected_ = false;
@@ -133,55 +134,47 @@ Step Follower::finish(Notice result) noexcept {
 
 void Follower::submitted(bool ok) noexcept {
     if (stage_ != Stage::Submitted) return;
-    if (ok) consume(active_);
     rejected_ = !ok;
 }
 
 Step Follower::update(const Frame& f) noexcept {
     const bool valid = f.remote && f.remote->valid(f.party);
-    if (party_ != f.party) latestIssued_ = 0;
+    if (party_ != f.party) {
+        finish(Notice::None);
+        party_ = f.party;
+        latestIssued_ = 0;
+    }
     const bool older = valid && f.remote->issued < latestIssued_;
     if (valid && !older) latestIssued_ = f.remote->issued;
-    if (party_ != f.party || reset_ || !enabled_ || !f.party.valid() || f.party.isHost()) {
-        party_ = f.party;
-        reset_ = false;
-        if (valid) consume(*f.remote);
-        auto result = finish(Notice::None);
-        if (valid) result.decision = OfferDecision::PresentOnEntry;
-        return result;
-    }
-    // The leader freezes issued, even after a failed write. A different
-    // serial is a new selection, even if the intervening clear was missed.
-    // Once the native request is committed, never issue another join or cancel somebody's quest.
+    // A command can stop new attempts, but cannot resolve a committed request.
     if (stage_ == Stage::Submitted) {
         const bool another = valid && !active_.sameEvent(*f.remote);
-        if (another) consume(*f.remote);
         Step result{};
         if (f.joined) result = finish(Notice::Joined);
         else if (f.panelMissing) result = finish(Notice::PanelMissing);
-        else if (rejected_ || f.failed) result = finish(Notice::Failed);
+        else if (rejected_ || f.failed) result = failed(f, Notice::Failed);
         else if (f.delayed) result = finish(Notice::JoinDelayed);
         if (another) result.decision = older ? OfferDecision::Older : OfferDecision::InProgress;
         return result;
     }
+    if (!enabled_) return {};
     if (stage_ == Stage::Inspecting) {
         // Never authorize a lookup or submission using a delayed older offer.
         // Give the current signal a chance to return within its original limit.
         if (older && f.tick - since_ < lookupTimeout && f.idle)
             return {Action::None, Notice::None, {}, OfferDecision::Older};
         if (valid && !active_.sameEvent(*f.remote) && !f.idle) {
-            consume(*f.remote);
-            auto result = finish(Notice::Expired);
-            result.decision = OfferDecision::Busy;
-            return result;
+            finish(Notice::None);
+            return {Action::None, Notice::Busy, f.remote->hunt, OfferDecision::Busy};
         }
-        if (!valid || !active_.sameEvent(*f.remote) || f.tick - since_ >= lookupTimeout)
+        if (!valid || !active_.sameEvent(*f.remote))
             return finish(Notice::Expired);
         if (!f.idle) return finish(Notice::Busy);
+        if (f.tick - since_ >= lookupTimeout) return failed(f, Notice::Expired);
         if (f.residual) return {};
         switch (f.check) {
         case Check::Pending: return {};
-        case Check::Unavailable: return finish(Notice::Unavailable);
+        case Check::Unavailable: return failed(f, Notice::Unavailable);
         case Check::Menu:
             if (f.tick < nextClose_) return {};
             nextClose_ = f.tick + 220;
@@ -193,17 +186,23 @@ Step Follower::update(const Frame& f) noexcept {
     }
     if (!valid) return {};
     if (older) return {Action::None, Notice::None, {}, OfferDecision::Older};
-    const auto old = previous(*f.remote);
-    if (old && f.remote->issued <= old->issued)
-        return {Action::None, Notice::None, {}, f.remote->issued == old->issued ?
-                OfferDecision::AlreadyHandled : OfferDecision::Older};
+    auto old = previous(*f.remote);
+    if (old && f.remote->issued < old->offer.issued)
+        return {Action::None, Notice::None, {}, OfferDecision::Older};
+    const bool reselected = old && old->offer.issued != f.remote->issued;
+    if (old && !reselected && old->ineligible)
+        return {Action::None, Notice::None, {}, OfferDecision::Ineligible};
+    if (!f.idle) return {Action::None, Notice::Busy, f.remote->hunt, OfferDecision::Busy};
+    if (old && !reselected && f.tick < old->retryAt)
+        return {Action::None, Notice::None, {}, OfferDecision::RetryDelay};
+    if (!old) old = &history_[cursor_++ % history_.size()];
+    *old = {*f.remote};
     active_ = *f.remote;
-    if (!f.idle) return finish(Notice::Busy);
     stage_ = Stage::Inspecting;
     since_ = f.tick;
     nextClose_ = 0;
     return {Action::Inspect, Notice::None, active_.hunt,
-            old ? OfferDecision::Reselected : OfferDecision::None};
+            reselected ? OfferDecision::Reselected : OfferDecision::None};
 }
 
 void Leader::selected(const Party& party, Hunt hunt, Ms) noexcept {

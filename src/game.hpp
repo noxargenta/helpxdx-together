@@ -39,16 +39,13 @@ enum class NativeFailure {
 NativeFailure nativeFailure() noexcept;
 bool eligible(Address q, Hunt hunt, const QuestRecord& record);
 enum class JoinProgress { None, Waiting, Panel, Ready, Failed, Unconfirmed, Delayed };
-Notice resetFollow(Address net, Address q, Party party, Ms now, Ms issued);
-bool resetAvailable(Address net, Address q, Party party, Ms now);
 bool residualRequest(Address net, Address q, Party party, Ms now);
 bool joinDelayed() noexcept;
 JoinProgress pollJoin(Address net, Address q, Ms now, Party party);
-Notice cancelFollow(Address net, Address q, Party party, Ms now, Ms issued);
 Notice observeFollow(Address net, Address q, Party party, Ms now);
 void stopTracking(Address net);
 Hunt followHunt() noexcept;
-bool canOfferCancel() noexcept;
+void logNativeHistory() noexcept;
 void logLocalState(Hunt hunt, Address net, Address q, const char* origin, Ms elapsed);
 void observeHost(Hunt hunt, Address net, Address q, Ms now);
 bool requestPending() noexcept;
@@ -67,8 +64,13 @@ struct QuestUi {
 QuestUi observeQuestUi(Address manager) noexcept;
 struct SelectionWindow {
     Address object{};
-    unsigned named{}, tables{}, unnamed{}, conflicts{};
+    unsigned named{}, tables{}, unnamed{}, conflicts{}, duplicates{};
     bool valid{};
+    unsigned candidates() const noexcept { return named + unnamed + conflicts; }
+    const char* method() const noexcept {
+        if (!object) return "none";
+        return unnamed ? "native_table" : "type_and_table";
+    }
     const char* reason() const noexcept {
         if (!valid) return "invalid_list";
         if (conflicts) return "type_conflict";
@@ -79,7 +81,7 @@ struct SelectionWindow {
 };
 SelectionWindow findSelection(Address manager) noexcept;
 inline Address selectionScreen(Address manager) noexcept { return findSelection(manager).object; }
-void logSelection(Hunt hunt, const char* phase, const SelectionWindow& selection) noexcept;
+void logSelection(Hunt hunt, const char* phase, const SelectionWindow& selection, Ms elapsed = 0) noexcept;
 struct MenuDetail {
     std::string_view name{};
     unsigned flags{};

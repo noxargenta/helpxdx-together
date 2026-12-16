@@ -133,14 +133,33 @@ Seconds Steam::now() const noexcept {
 }
 
 std::optional<Offer> Steam::read(const Party& p) const noexcept {
+    lastRead_ = ReadResult::Empty;
     if (!mm_ || !p.valid() || p.isHost()) return {};
-    return decode(bounded(getMember_(mm_, p.hall, p.owner, channel), Wire{}.size()));
+    __try {
+        const auto raw = getMember_(mm_, p.hall, p.owner, channel);
+        if (!raw || !raw[0]) return {};
+        const auto text = bounded(raw, Wire{}.size());
+        const auto value = decode(text);
+        // Report another protocol only for a well-formed, versioned HX envelope.
+        if (value) lastRead_ = ReadResult::Ok;
+        else if (text.size() == Wire{}.size() - 1 && text.starts_with("HX") &&
+                 text[2] >= '0' && text[2] <= '9' && text[2] != '1' &&
+                 text.find_first_not_of("0123456789abcdefABCDEF", 3) == text.npos)
+            lastRead_ = ReadResult::Incompatible;
+        else lastRead_ = ReadResult::Malformed;
+        return value;
+    } __except (mhw::onFault(GetExceptionCode())) {
+        lastRead_ = ReadResult::Fault;
+        return {};
+    }
 }
 
 bool Steam::write(const Party& p, const Wire& message) const noexcept {
-    if (!mm_ || !p.valid() || (message[0] && !p.isHost()) || party(p.hall) != p) return false;
-    setMember_(mm_, p.hall, channel, message.data());
-    return true;
+    __try {
+        if (!mm_ || !p.valid() || (message[0] && !p.isHost()) || party(p.hall) != p) return false;
+        setMember_(mm_, p.hall, channel, message.data());
+        return true;
+    } __except (mhw::onFault(GetExceptionCode())) { return false; }
 }
 
 void Steam::clearQuery() const noexcept {
@@ -152,7 +171,9 @@ bool Steam::request(Id room) const noexcept {
     clearQuery();
     if (!mm_ || !room) return false;
     observer.wanted.store(room);
-    if (request_(mm_, room)) return true;
+    __try {
+        if (request_(mm_, room)) return true;
+    } __except (mhw::onFault(GetExceptionCode())) {}
     observer.wanted.store(0);
     return false;
 }
@@ -168,6 +189,7 @@ bool Steam::roomFailed(Id room) const noexcept {
 
 std::string_view Steam::field(Id room, const char* key) const noexcept {
     if (!mm_ || !room) return {};
-    return bounded(data_(mm_, room, key), 512);
+    __try { return bounded(data_(mm_, room, key), 512); }
+    __except (mhw::onFault(GetExceptionCode())) { return {}; }
 }
 } // namespace together

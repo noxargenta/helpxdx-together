@@ -19,6 +19,10 @@ void finishChecks() {
         REQUIRE(baseline.window == object && baseline.party == member && baseline.stamp == simulatedStamp);
         REQUIRE(menuState(manager, nullptr, &baseline) == Menu::None);
 
+        appendQuestWindow(select);
+        logSelection(sos, "sample", findSelection(manager), 344);
+        REQUIRE(logged("method=type_and_table") && logged("candidates=1 duplicates=1"));
+        REQUIRE(logged("name_readable=1 table_match=1") && logged("wait_ms=344"));
         const auto expected = joins + 1;
         const auto calls = finishCalls;
         announce(2);
@@ -67,21 +71,33 @@ void finishChecks() {
             REQUIRE(!requestPending() && !cb && logged("result=standby"));
             REQUIRE(currentNumber(q) == sos.number && cancels == initialCancels);
             const auto sent = requests;
+            // End the leader's offer before clearing the hunter. A still-live
+            // offer is eligible again when the follower returns to idle.
+            broadcast.reset();
             resetHunter();
             addWindow(0, "uGUICommonSaveLoad");
             set(prepare, 0x14, 0xBu);
             for (int i = 0; i < 40; ++i) step(100);
-            REQUIRE(broadcast && broadcast->valid(member, secondsNow()));
+            REQUIRE(!broadcast);
             REQUIRE(requests == sent && !requestPending() && cancels == initialCancels);
+            diagnostics.clear();
+            logNativeHistory();
+            REQUIRE(logged("last_join=confirmed") && logged("room_match=1 approval=2"));
+            REQUIRE(logged("duration_ms=5766") && logged("last_panel=confirmed"));
+            REQUIRE(logged("active=1") && logged("calls=3 next=5") && logged("panel_confirmed=1"));
         } else {
             for (int i = 0; i < 210; ++i) step(100);
             REQUIRE(!logged("result=standby") && !requestPending() && !cb);
             REQUIRE(cancels == initialCancels && currentNumber(q) == sos.number);
             REQUIRE(onlineQuest && at<Id>(net, 0x53748) == sos.room);
-            command(Command::Cancel);
+            ++cancelEvents;
+            resetHunter();
             step();
-            REQUIRE(cancels == initialCancels + 1 && !requestPending());
-            REQUIRE(currentNumber(q) == 0xFFFFFFFFu && !onlineQuest);
+            REQUIRE(cancels == initialCancels && !requestPending() && !followHunt().valid());
+            diagnostics.clear();
+            logNativeHistory();
+            REQUIRE(logged("last_join=confirmed") && logged("last_panel=unconfirmed"));
+            REQUIRE(logged("calls=3 next=5") && logged("panel_confirmed=0"));
         }
         REQUIRE(finishCalls == calls + 3 && joins == expected && accepts == expected);
         REQUIRE(backPulseCount() == 0);
