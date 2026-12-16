@@ -1,5 +1,5 @@
 #include "steam.hpp"
-#include "version.hpp"
+#include "hooks.hpp"
 
 #include <Windows.h>
 #include <cstring>
@@ -46,6 +46,19 @@ bool bind(HMODULE lib, T& out, const char* name) noexcept {
     return fn != nullptr;
 }
 
+// An interface context may be temporarily unavailable. Fall back to that
+// interface's public getter without rejecting other working contexts.
+void* getContext(void** (*context)(void*), mhw::Address offset) noexcept {
+    __try {
+        const auto descriptor = mhw::base + offset;
+        if (!mhw::at<mhw::Address>(descriptor)) return nullptr;
+        auto pp = context(reinterpret_cast<void*>(descriptor));
+        return pp ? *pp : nullptr;
+    } __except (mhw::onFault(GetExceptionCode())) {
+        return nullptr;
+    }
+}
+
 std::string_view bounded(const char* text, std::size_t max) noexcept {
     if (!text) return {};
     const auto n = strnlen(text, max);
@@ -85,15 +98,9 @@ bool Steam::connect() noexcept {
     // selected by the game. Some distributions only expose versioned getters.
     state_ = State::NoInterfaces;
     if (bind(lib, context, "SteamInternal_ContextInit") && mhw::base) {
-        auto get = [&](mhw::Address offset, mhw::Address factory) -> void* {
-            const auto descriptor = mhw::base + offset;
-            if (mhw::at<mhw::Address>(descriptor) != mhw::base + factory) return nullptr;
-            auto pp = context(reinterpret_cast<void*>(descriptor));
-            return pp ? *pp : nullptr;
-        };
-        user_ = get(mhw::steamUserContext, 0x313D50);
-        utils_ = get(mhw::steamUtilsContext, 0x32B580);
-        mm_ = get(mhw::steamMatchmakingContext, 0x623860);
+        user_ = getContext(context, mhw::steamUserContext);
+        utils_ = getContext(context, mhw::steamUtilsContext);
+        mm_ = getContext(context, mhw::steamMatchmakingContext);
     }
     if (!user_ && (bind(lib, getUser, "SteamAPI_SteamUser_v021") ||
                    bind(lib, getUser, "SteamAPI_SteamUser_v020"))) user_ = getUser();

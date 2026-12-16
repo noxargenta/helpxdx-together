@@ -62,7 +62,7 @@ State inspectState(Hunt hunt, Address net, Address q) {
         s.handled = at<Byte>(net, 0x5837C9);
         s.request = at<Byte>(net, 0x5837A2);
         s.rescue = at<Byte>(net, 0x549D5);
-        if (s.same && s.number && s.questState == 1 && inTown())
+        if ((features.host || features.follow) && s.same && s.number && s.questState == 1 && inTown())
             s.approvalState = fn<Byte (*)(Address)>(approval)(q);
     }
     if (const auto ui = selectionScreen(singleton(gui))) {
@@ -243,19 +243,22 @@ void release(Address net) {
     pending.time = 0;
 }
 
+int readCategory(unsigned number) noexcept {
+    __try {
+        return fn<int (*)(std::uint32_t, int)>(questCategory)(number, 0);
+    } __except (onFault(GetExceptionCode())) {
+        log("quest category fault", GetExceptionCode());
+        return -1;
+    }
+}
+
 bool checkSelection(Address q, Hunt hunt, const QuestRecord& record) {
     const auto screen = row.screen();
     const auto data = row.data();
     const auto number = record.number();
-    const auto type = fn<int (*)(std::uint32_t, int)>(questCategory)(number, 0);
+    const auto type = readCategory(number);
     if (type < 0 || type > 12) {
         logHunt(hunt, "eligibility - unknown category=%d", type);
-        return false;
-    }
-    if ((type == 2 && !features.investigations) ||
-        ((type == 4 || type == 9) && !features.special) ||
-        (type == 9 && !features.expeditions)) {
-        logHunt(hunt, "eligibility - optional quest interface unavailable category=%d", type);
         return false;
     }
     row.category = type;
@@ -327,8 +330,9 @@ bool selectQuest(Address q, unsigned number) {
             set(e, 0, base + 0x32257E0);
             set(e, 0x1C, -1);
             row.reading = true;
-            auto ok = fn<bool (*)(Address, int, Address)>(expeditionFill)(row.screen(), 0, e);
-            row.reading = false;
+            bool ok{};
+            __try { ok = fn<bool (*)(Address, int, Address)>(expeditionFill)(row.screen(), 0, e); }
+            __finally { row.reading = false; }
             if (!ok) return false;
         }
         fn<void (*)(Address, unsigned)>(specialAccept)(q, number);
@@ -399,15 +403,16 @@ bool standby(Address net, Address q, Hunt hunt) noexcept {
 }
 
 bool eligible(Address q, Hunt hunt, const QuestRecord& record) {
+    if (!features.follow) return false;
     row.reading = true;
-    const auto result = checkSelection(q, hunt, record);
-    row.reading = false;
-    return result;
+    __try { return checkSelection(q, hunt, record); }
+    __finally { row.reading = false; }
 }
 
 bool submit(Address net, Address q, Hunt hunt, const QuestRecord& record, const Resident& resident,
             Party party, bool& attempted) {
     attempted = false;
+    if (!features.follow) return false;
     const auto manager = singleton(gui);
     const auto screen = selectionScreen(manager);
     const char* reason = nullptr;
@@ -588,6 +593,14 @@ int advanceOriginal(Address ui, int phase) {
     return result;
 }
 
+int advanceOnce(Address ui, int phase) {
+    __try { return advanceOriginal(ui, phase); }
+    __except (onFault(GetExceptionCode())) {
+        logHunt(local.hunt, "standby transition fault step=%d code=0x%08X", phase, GetExceptionCode());
+        return -1;
+    }
+}
+
 const char* verifyUi(const State& state) {
     if (!state.ui.valid || state.ui.prepare.instances != 1 ||
         state.ui.prepare.flags != 0xB || state.ui.prepare.param != 8 || state.ui.prepare.rno)
@@ -663,7 +676,9 @@ JoinProgress preparePanel(Address net, Address q, Ms now, const State& state) {
     const int expected = before == 0 ? 2 : before == 2 ? 4 : 5;
     ++local.calls;
     if constexpr (verboseTrace) logHunt(local.hunt, "native finish begin call=%u step=%d wait_ms=%llu", local.calls, before, age);
-    local.next = advanceOriginal(local.screen, before);
+    // A fault can occur after the game has already performed a transition.
+    // Keep observing its real panel, without reissuing that transition.
+    local.next = advanceOnce(local.screen, before);
     local.blocked = local.next != expected;
     if constexpr (verboseTrace) logHunt(local.hunt, "native finish returned step=%d next=%d expected=%d stop=%d",
             before, local.next, expected, local.blocked);
@@ -852,7 +867,7 @@ Notice observeFollow(Address net, Address q, Party party, Ms now) {
 }
 
 bool canOfferCancel() noexcept {
-    return local.hunt.valid() && local.cancelAllowed && !local.confirmed && !local.cancelAt && !pending.net;
+    return recoveryObservers && local.hunt.valid() && local.cancelAllowed && !local.confirmed && !local.cancelAt && !pending.net;
 }
 
 Notice cancelFollow(Address net, Address q, Party party, Ms now, Ms issued) {
@@ -860,6 +875,7 @@ Notice cancelFollow(Address net, Address q, Party party, Ms now, Ms issued) {
     const char* reason = nullptr;
     if (!hunt.valid() || !local.connected || !local.cancelAllowed || pending.net) reason = "no_completed_follow";
     else if (local.confirmed) reason = "use_original_panel";
+    else if (!recoveryObservers) reason = "missing_observers";
     else if (local.cancelAt) reason = "already_requested";
     else if (issued < local.connected || issued > now || now - issued > 2000) reason = "stale_command";
     else if (const auto changed = ownerChange(net, q, party)) reason = changed;

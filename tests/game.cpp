@@ -129,124 +129,40 @@ void resetHunter() {
     set(defaultSelection, 0x35B0, -1);
     menu("uGUIHudItemBase");
 }
-void versionGuards() {
-    base = reinterpret_cast<Address>(image.data());
-    REQUIRE(!compatibleBuild());
-    IMAGE_DOS_HEADER dos{};
-    dos.e_magic = IMAGE_DOS_SIGNATURE;
-    dos.e_lfanew = 0x100;
-    set(base, 0, dos);
-    IMAGE_NT_HEADERS64 pe{};
-    pe.Signature = IMAGE_NT_SIGNATURE;
-    pe.FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
-    pe.FileHeader.TimeDateStamp = timeStamp;
-    pe.OptionalHeader.SizeOfImage = imageSize;
-    set(base, dos.e_lfanew, pe);
-    REQUIRE(compatibleBuild());
-    ++pe.FileHeader.TimeDateStamp;
-    set(base, dos.e_lfanew, pe);
-    REQUIRE(!compatibleBuild());
-    for (auto sig : signatures) {
-        std::memcpy(image.data() + sig.offset, sig.bytes.data(), sig.bytes.size());
+// Exercise the production installation order across all 256 combinations.
+// No PE header, signatures or call instructions exist in this fake image.
+void interfaceMatrix() {
+    constexpr std::array sites{mainBody, mainTick, sendText, joinResult, getRecord,
+                               keyboardScan, departEntry, cancelEntry};
+    for (unsigned bits = 0; bits < (1u << sites.size()); ++bits) {
+        std::array<unsigned, sites.size()> attempts{};
+        auto installed = [&](unsigned i) { return (bits & (1u << i)) != 0; };
+        attachHooks([&](Address site) {
+            for (unsigned i = 0; i < sites.size(); ++i) {
+                if (sites[i] != site) continue;
+                ++attempts[i];
+                return installed(i);
+            }
+            REQUIRE(false);
+            return false;
+        });
+        for (unsigned i = 0; i < sites.size(); ++i)
+            REQUIRE(attempts[i] == (i == 1 && installed(0) ? 0u : 1u));
+        REQUIRE(features.frames == (installed(0) || installed(1)));
+        REQUIRE(features.commands == installed(2));
+        REQUIRE(features.host == (features.frames && installed(3)));
+        REQUIRE(features.follow == (features.frames && installed(4)));
+        REQUIRE(features.keyboard == installed(5));
+        REQUIRE(recoveryObservers == (features.follow && installed(3) && installed(6) && installed(7)));
     }
-    for (auto site : {std::pair{sosReturn, joinResult}, {chatReturn, sendText},
-                      {finishReturn, finishSelection}, {panelReturn, panelDispatch}, {prepareReturn, finishPanel},
-                      {keyboardReturn, keyboardScan}}) {
-        REQUIRE(mismatch() == site.first);
-        set<BYTE>(base, site.first - 5, 0xE8);
-        set<std::int32_t>(base, site.first - 4, static_cast<std::int32_t>(site.second - site.first));
-    }
-    REQUIRE(mismatch() == 0);
-    for (auto sig : signatures) {
-        image[sig.offset] ^= 0x25;
-        REQUIRE(mismatch() == sig.offset);
-        image[sig.offset] ^= 0x25;
-    }
-    REQUIRE(inspectCategory(nullptr) == CategoryStatus::Original);
-    constexpr Address callSite = 0x11453DE;
-    constexpr Address peer = 0xA120;
-    constexpr Address relay = 0xB120;
-    const CategoryProbe fixture{
-        [](Address address, HMODULE) noexcept { return address == base + peer; },
-        [](Address address) noexcept { return address == base + relay ? base + peer : Address{}; }
-    };
-    const auto original = at<std::uint64_t>(base, questCategory);
-    auto redirect = [](Address target) {
-        set<BYTE>(base, questCategory, 0xE9);
-        set<std::int32_t>(base, questCategory + 1, static_cast<std::int32_t>(target - questCategory - 5));
-    };
-    redirect(peer);
-    REQUIRE(mismatch() == questCategory);
-    REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::InvalidCaller);
-    set<BYTE>(base, callSite, 0xE8);
-    set<std::int32_t>(base, callSite + 1, static_cast<std::int32_t>(questCategory - callSite - 5));
-    REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::QuestLoader);
-    REQUIRE(inspectCategory(GetModuleHandleW(nullptr)) == CategoryStatus::UnknownOwner);
-    REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == 0);
-    redirect(relay);
-    REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::QuestLoader);
-    REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == 0);
-    // Exercise both reported conflicts on a single simulated installation.
-    const auto mainEntry = base + mainTick;
-    std::memcpy(image.data() + mainBody, mainBodyPattern.data(), mainBodyPattern.size());
-    const auto initial = inspectStartup(nullptr, fixture);
-    REQUIRE(initial.main == MainPath::Original && initial.blocked == 0);
-    StartupSamples samples;
-    REQUIRE(!samples.observe(initial));
-    REQUIRE(!samples.observe(initial));
-    set<BYTE>(mainEntry, 0, 0xE9);
-    set<int>(mainEntry, 1, 0);
-    const auto invalid = inspectStartup(nullptr, fixture);
-    REQUIRE(invalid.main == MainPath::InvalidTarget && invalid.blocked == mainTick);
-    for (int n = 0; n < 33; ++n) REQUIRE(!samples.observe(invalid));
-    set<unsigned short>(mainEntry, 0, 0x25FF);
-    set<unsigned>(mainEntry, 2, 0);
-    set<Address>(mainEntry, 6, reinterpret_cast<Address>(&versionGuards));
-    const auto shared = inspectStartup(nullptr, fixture);
-    REQUIRE(shared.main == MainPath::Shared && shared.category == CategoryStatus::QuestLoader);
-    REQUIRE(shared.available == Features{} && shared.blocked == 0);
-    REQUIRE(!samples.observe(shared));
-    REQUIRE(!samples.observe(shared));
-    REQUIRE(samples.observe(shared));
-    image[mainBody + 12] ^= 1;
-    REQUIRE(inspectMain() == MainPath::ChangedBody);
-    REQUIRE(inspectStartup(nullptr, fixture).blocked == mainTick);
-    image[mainBody + 12] ^= 1;
-    image[mainTick] = 0xCC;
-    REQUIRE(inspectMain() == MainPath::UnknownEntry);
-    REQUIRE(inspectStartup(nullptr, fixture).blocked == mainTick);
-    std::memcpy(image.data() + mainTick, mainPrologue.data(), mainPrologue.size());
-    set<unsigned short>(mainEntry, 12, 0);
-    REQUIRE(inspectStartup(nullptr, fixture) == initial);
-    for (auto offset : {keyboardScan, questName, investigationAccept, questMap, expeditionFill}) {
-        image[offset] ^= 1;
-    }
-    auto limited = inspectStartup(nullptr, fixture);
-    REQUIRE(!limited.blocked && !limited.available.keyboard && !limited.available.names);
-    REQUIRE(!limited.available.investigations && !limited.available.special && !limited.available.expeditions);
-    image[canJoin] ^= 1;
-    REQUIRE(inspectStartup(nullptr, fixture).blocked == canJoin);
-    image[canJoin] ^= 1;
-    for (auto offset : {keyboardScan, questName, investigationAccept, questMap, expeditionFill}) {
-        image[offset] ^= 1;
-    }
-    image[keyboardReturn - 5] ^= 1;
-    limited = inspectStartup(nullptr, fixture);
-    REQUIRE(!limited.blocked && !limited.available.keyboard && limited.available.names);
-    image[keyboardReturn - 5] ^= 1;
-    REQUIRE(inspectStartup(nullptr, fixture) == initial);
-    image[questCategory+5] ^= 1;
-    REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::UnknownEntry);
-    REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == questCategory);
-    image[questCategory+5] ^= 1;
-    image[canJoin] ^= 1;
-    REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == canJoin);
-    image[canJoin] ^= 1;
-    redirect(peer + 1);
-    REQUIRE(inspectCategory(nullptr, fixture) == CategoryStatus::UnknownOwner);
-    REQUIRE(mismatch(inspectCategory(nullptr, fixture)) == questCategory);
-    set(base, questCategory, original);
-    REQUIRE(inspectCategory(nullptr) == CategoryStatus::Original && mismatch() == 0);
+}
+
+bool failNotice{}, failNoticeOnce{}, failCategoryOnce{}, failNameOnce{};
+bool failSubscribeOnce{}, failAfterRequestOnce{}, failFinishOnce{}, failHall{};
+void injectFault(bool& once) {
+    if (!once) return;
+    once = false;
+    RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
 }
 
 void initialize() {
@@ -815,7 +731,9 @@ void saveTransitions() {
 }
 
 void reducedInterfaces() {
-    features = {false, false, false, false, false};
+    attachHooks([](Address site) { return site != keyboardScan; });
+    REQUIRE(!features.keyboard && features.follow && features.host);
+    failNameOnce = true;
     partyView = member;
     step();
     menu("uGUIKitchen01");
@@ -830,14 +748,7 @@ void reducedInterfaces() {
     dispatched(1);
     approvalReceived();
     REQUIRE(messages.back() == "[helpxdx-together] 已跟随所长接取救援任务，请自行确认出发。");
-    for (const int blockedType : {2, 4, 9}) {
-        resetHunter();
-        category = blockedType;
-        announce(2);
-        step(100);
-        REQUIRE(!requestPending() && joins == 1 && currentNumber(q) == 0xFFFFFFFFu);
-        REQUIRE(logged("optional quest interface unavailable"));
-    }
+    REQUIRE(!failNameOnce && logged("quest name fault"));
     resetHunter();
     category = 3;
     menu("uGUICommonSaveLoad");
@@ -1767,6 +1678,74 @@ void moreCategories() {
         REQUIRE(!requestPending() && messages.back().find("自行确认出发") != std::string::npos);
     }
 }
+#include "compat_paths.hpp"
+#include "transient_faults.hpp"
+
+void interruptedJoin() {
+    partyView = member;
+    step();
+    failSubscribeOnce = true;
+    announce(2);
+    step(150);
+    step();
+    REQUIRE(!failSubscribeOnce && logged("submit fault") && logged("pending=0") && logged("result=join_failed"));
+    REQUIRE(!cb && !requestPending() && !accepts && !joins && !cancels && idle(net, q));
+    for (unsigned i = 0; i < 5; ++i) step(100);
+    REQUIRE(requests == 1);
+
+    diagnostics.clear();
+    failAfterRequestOnce = true;
+    announce(2);
+    step(150);
+    dispatched(1);
+    REQUIRE(!failAfterRequestOnce && logged("submit fault") && logged("pending=1"));
+    approvalReceived();
+    REQUIRE(logged("result=standby") && !requestPending() && !cb && !cancels && joins == 1);
+
+    const auto panel = idlePair();
+    for (unsigned i = 0; i < 45; ++i) step(100);
+    announce(2);
+    step(150);
+    dispatched(2);
+    onlineQuest = true;
+    set(net, 0x53748, sos.room);
+    set(net, 0x583798, 1);
+    set(net, 0x53388, 10);
+    cb(who, true, 1);
+    failFinishOnce = true;
+    const auto before = finishCalls;
+    const auto saved = at<int>(defaultSelection, 0x366C);
+    for (unsigned i = 0; i < 20; ++i) step(100);
+    REQUIRE(!failFinishOnce && logged("standby transition fault") && finishCalls == before + 1);
+    REQUIRE(at<int>(defaultSelection, 0x366C) == saved && !cancels && requestPending());
+    set(panel, 0x14, 0x1Bu);
+    for (unsigned i = 0; i < 5; ++i) step(100);
+    REQUIRE(logged("result=standby") && !requestPending() && !cb && !cancels && joins == 2);
+}
+
+void localCommands() {
+    step();
+    const auto self = singleton(chat);
+    REQUIRE(self && !handleChat(self + 1, "/helpxdx off"));
+    REQUIRE(!handleChat(self, "not /helpxdx off"));
+    REQUIRE(!handleChat(self, "/helpxdx off other"));
+    REQUIRE(!handleChat(self, nullptr));
+    REQUIRE(!handleChat(self, ("/helpxdx off" + std::string(80, ' ') + "other").c_str()));
+    REQUIRE(handleChat(self, "/helpxdx status"));
+    step();
+    REQUIRE(messages.size() == 1 && logged("manual status enabled=1"));
+    failHall = true;
+    REQUIRE(handleChat(self, "/helpxdx status"));
+    step();
+    REQUIRE(logged("hall identity fault") && logged("manual status enabled=1 role=unconfirmed"));
+    REQUIRE(handleChat(self, "/helpxdx off"));
+    step();
+    REQUIRE(messages.back().find("已关闭") != std::string::npos);
+    failHall = false;
+    REQUIRE(handleChat(self, "/helpxdx on"));
+    step();
+    REQUIRE(messages.back().find("已开启") != std::string::npos);
+}
 } // namespace
 
 namespace together {
@@ -1804,9 +1783,14 @@ SaveStamp saveStamp(Id me) noexcept {
 }
 void log(const char* text, std::uint32_t) noexcept { diagnostics.emplace_back(text); }
 Address simulatedFunction(Address rva) noexcept {
+    if (!features.follow) REQUIRE(rva != canJoin && rva != questCategory && rva != accept &&
+        rva != joinRoom && rva != onJoined && rva != abortRequest && rva != finishSelection);
 #define ROUTE(key, ...) case key: return reinterpret_cast<Address>(+[] __VA_ARGS__)
     switch (rva) {
-    ROUTE(online, (Address, unsigned i) { return i == 1 ? onlineHall : onlineQuest; });
+    ROUTE(online, (Address, unsigned i) {
+        if (failHall) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+        return i == 1 ? onlineHall : onlineQuest;
+    });
     ROUTE(isLeader, (Address, unsigned i) { REQUIRE(i == 1); return partyView.isHost(); });
     ROUTE(localOwnsQuest, (Address) { return false; });
     ROUTE(approval, (Address) -> BYTE { return approvalState; });
@@ -1817,15 +1801,18 @@ Address simulatedFunction(Address rva) noexcept {
         const auto phase = at<int>(ui, 0x366C);
         REQUIRE(phase == 0 || phase == 2 || phase == 4);
         ++finishCalls;
+        injectFault(failFinishOnce);
         set(ui, 0x366C, phase == 0 ? 2 : phase == 2 ? 4 : 5);
     });
     ROUTE(localMessage, (Address chatManager, const char* s, float delay, int target, bool important) {
         REQUIRE(chatManager == singleton(chat) && delay == 0.0f && target == -1 && important);
+        if (failNotice) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+        injectFault(failNoticeOnce);
         messages.emplace_back(s);
         priority.push_back(important);
     });
-    ROUTE(questName, (Address, unsigned n, int) -> const char* { REQUIRE(n == sos.number); return "黑龙"; });
-    ROUTE(questCategory, (unsigned, int flag) { REQUIRE(flag == 0); return category; });
+    ROUTE(questName, (Address, unsigned n, int) -> const char* { REQUIRE(n == sos.number); injectFault(failNameOnce); return "黑龙"; });
+    ROUTE(questCategory, (unsigned, int flag) { REQUIRE(flag == 0); injectFault(failCategoryOnce); return category; });
     ROUTE(questRank, (unsigned) -> std::uint16_t { return 10; });
     ROUTE(getDefinition, (Address, unsigned n) {
         REQUIRE(n == at<unsigned>(definition, 0x30));
@@ -1882,6 +1869,7 @@ Address simulatedFunction(Address rva) noexcept {
         set(addr, 0x4C, number);
     });
     ROUTE(onJoined, (Address, void* context, Callback done) {
+        injectFault(failSubscribeOnce);
         if (!canSubscribe) return false;
         who = context;
         cb = done;
@@ -1904,7 +1892,7 @@ Address simulatedFunction(Address rva) noexcept {
         set(net, 0x53758, room);
         return acceptJoin;
     });
-    ROUTE(afterRequest, (Address) {});
+    ROUTE(afterRequest, (Address) { injectFault(failAfterRequestOnce); });
     ROUTE(abortRequest, (Address) { ++cancels; resetHunter(); });
     default: std::fprintf(stderr, "Unexpected native call %llx\n", rva); std::exit(1);
     }
@@ -1914,8 +1902,21 @@ Address simulatedFunction(Address rva) noexcept {
 
 int main(int argc, char** argv) {
     recoveryObservers = true;
-    versionGuards();
+    if (argc == 2 && std::string_view(argv[1]) == "interfaces") { interfaceMatrix(); return 0; }
     initialize();
+    if (argc == 2 && std::string_view(argv[1]) == "interrupted") { interruptedJoin(); return 0; }
+    if (argc == 2 && std::string_view(argv[1]) == "commands") { localCommands(); return 0; }
+    if (argc == 2 && std::string_view(argv[1]).starts_with("fault-")) { transientFaults(argv[1]); return 0; }
+    if (argc == 2 && std::string_view(argv[1]) == "no-frames") {
+        attachHooks([](Address site) { return site != mainBody && site != mainTick; });
+        REQUIRE(!features.frames && features.commands);
+        command(Command::Status);
+        REQUIRE(logged("received_local=") && logged("capabilities host=0 follow=0 commands=1"));
+        REQUIRE(messages.size() == 1 && messages.front().find("主循环不可用") != std::string::npos);
+        REQUIRE(!requests && !joins && !accepts && !cancels);
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]).starts_with("compat-")) { compatPaths(argv[1]); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "release-log") == 0) {
         partyView = member;
         idlePair();

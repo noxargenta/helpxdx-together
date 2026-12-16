@@ -117,19 +117,59 @@ bool protectionChanged(const MenuDetail& detail) {
     return true;
 }
 
-void purpleMessage(Address manager, const char* text) {
-    if (manager) fn<void (*)(Address, const char*, float, int, bool)>(localMessage)(
-        manager, text, 0.0f, -1, true);
+// A missing or faulting notification provider must not interrupt a submission.
+// Do not redirect a local message through multiplayer chat.
+std::atomic<int> lastNotice{-1}; // -1 = not attempted, 0 = log only, 1 = submitted
+
+Address localChat() noexcept {
+    __try { return singleton(chat); }
+    __except (onFault(GetExceptionCode())) { return 0; }
+}
+
+bool deliverNotice(Address manager, const char* text) noexcept {
+    __try {
+        fn<void (*)(Address, const char*, float, int, bool)>(localMessage)(manager, text, 0.0f, -1, true);
+        return true;
+    } __except (onFault(GetExceptionCode())) {
+        log("local notice fault", GetExceptionCode());
+        return false;
+    }
+}
+
+bool purpleMessage(Address manager, const char* text) {
+    const bool submitted = manager && deliverNotice(manager, text);
+    lastNotice.store(submitted ? 1 : 0);
+    if (!submitted) logHunt({}, "local notice (log only) %s", text);
+    return submitted;
+}
+
+bool formatJoined(char* text, std::size_t size, unsigned number) noexcept {
+    __try {
+        const auto name = fn<const char* (*)(Address, unsigned, int)>(questName)(singleton(quest), number, 0);
+        if (!name || !name[0] || strnlen(name, 200) == 200) return false;
+        std::snprintf(text, size, "[helpxdx-together] 已跟随所长接取「%s」，请自行确认出发。", name);
+        return true;
+    } __except (onFault(GetExceptionCode())) {
+        log("quest name fault", GetExceptionCode());
+        return false;
+    }
+}
+
+const char* restrictions() noexcept {
+    if (!features.frames) return "主循环不可用，当前仅提供诊断。";
+    if (!features.host && !features.follow) return "带队和跟随暂不可用，请查看日志。";
+    if (!features.follow) return "可带队，自动跟随受限。";
+    if (!features.host) return "可跟随，所长带队受限。";
+    return "";
 }
 
 void message(Notice n, Hunt hunt = {}) {
-    auto channelManager = singleton(chat);
-    if (!channelManager || n == Notice::None) return;
+    const auto channelManager = localChat();
+    if (n == Notice::None) return;
     char text[368]{};
     const char* body{};
     switch (n) {
-    case Notice::Boot: body = TOGETHER_VERSION " 自动跟随已开启，输入 /helpxdx off 关闭。"; break;
-    case Notice::On: body = "自动跟随已开启。"; break;
+    case Notice::Boot: case Notice::On: break;
     case Notice::Off: body = "自动跟随已关闭，输入 /helpxdx on 开启。"; break;
     case Notice::Busy: body = "已有任务或当前无法接取，已跳过本次救援。"; break;
     case Notice::Expired: body = "所长已取消或本次跟随已过期。"; break;
@@ -152,29 +192,43 @@ void message(Notice n, Hunt hunt = {}) {
     case Notice::Cancelled: body = "本次跟随任务已取消。"; break;
     case Notice::CancelUnconfirmed: body = "未确认任务已取消，请查看任务状态并输入 /helpxdx status。"; break;
     case Notice::CancelRefused: body = "当前无法安全取消本次跟随，请查看任务状态或使用原版取消。"; break;
-    case Notice::Joined: {
-        const char* name = features.names ? fn<const char* (*)(Address, unsigned, int)>(questName)(
-            singleton(quest), hunt.number, 0) : nullptr;
-        if (name && name[0] && strnlen(name, 200) < 200) {
-            std::snprintf(text, sizeof(text),
-                "[helpxdx-together] 已跟随所长接取「%s」，请自行确认出发。", name);
-        } else body = "已跟随所长接取救援任务，请自行确认出发。";
+    case Notice::Joined:
+        if (!channelManager || !formatJoined(text, sizeof(text), hunt.number))
+            body = "已跟随所长接取救援任务，请自行确认出发。";
         break;
-    }
     default: return;
     }
-    if (body) std::snprintf(text, sizeof(text), "[helpxdx-together] %s", body);
-    purpleMessage(channelManager, text);
-    if (!verboseTraceEnabled()) return;
+    if (n == Notice::Boot || n == Notice::On) {
+        const char* hint = features.commands ? (n == Notice::Boot ? "，输入 /helpxdx off 关闭。" : "。") :
+            "，聊天指令不可用，请查看日志。";
+        std::snprintf(text, sizeof(text), "[helpxdx-together] %s%s已开启%s%s",
+            n == Notice::Boot ? TOGETHER_VERSION " " : "",
+            features.follow ? "自动跟随" : "插件", hint, restrictions());
+    } else if (body) std::snprintf(text, sizeof(text), "[helpxdx-together] %s", body);
+    if (!purpleMessage(channelManager, text) || !verboseTraceEnabled()) return;
     if (n == Notice::Boot) log("startup notice submitted to local chat");
     else if (n == Notice::On || n == Notice::Off) log("command notice submitted to local chat");
 }
 
-Party partyNow(Address net) {
+Party queryParty(Address net) {
     if (!inSession(net, 1)) return {};
     Party p = steam.party(at<Id>(net, 0x54228));
     if (p.valid() && p.isHost() != fn<bool (*)(Address, unsigned)>(isLeader)(net, 1)) return {};
     return p;
+}
+
+Party partyNow(Address net) {
+    __try { return queryParty(net); }
+    __except (onFault(GetExceptionCode())) {
+        // A failed identity read cannot authorize a join. Local chat still works.
+        static Ms nextReport{};
+        const auto tick = tickMs();
+        if (tick >= nextReport) {
+            log("hall identity fault", GetExceptionCode());
+            nextReport = tick + 5000;
+        }
+        return {};
+    }
 }
 
 void reportReadiness(Hunt hunt, const Readiness& s, const char* phase) {
@@ -186,14 +240,16 @@ void reportReadiness(Hunt hunt, const Readiness& s, const char* phase) {
 }
 
 void showStatus(const Party& party, Address net, Address q, Address manager, Ms tick, const Event& event) {
-    const auto s = readiness(net, q);
+    logCapabilities();
+    const auto s = party.valid() ? readiness(net, q) : Readiness{};
     const char* role = !party.valid() ? "未确认集会所" : party.isHost() ? "所长" : "队员";
     const bool checking = follower.stage() == Stage::Inspecting;
     const auto baseline = checking ? lookup.resident : residentBeforeOffer();
     const bool accepted = baseline.window && baseline.party == party;
     const auto state = menuState(manager, nullptr, accepted ? &baseline : nullptr);
     const auto windows = observeQuestUi(manager);
-    const char* info = !s.town ? "不在据点" :
+    const char* info = !party.valid() ? "等待集会所确认" :
+        !s.town ? "不在据点" :
         s.questRoom && s.hasQuest() && windows.prepareActive() ? "已有任务，待命面板已激活" :
         s.questRoom && s.hasQuest() ? "已进任务房，待命面板未确认" :
         resetAvailable(net, q, party, tick) ? "未进房，如要放弃可用 /helpxdx reset" :
@@ -201,11 +257,12 @@ void showStatus(const Party& party, Address net, Address q, Address manager, Ms 
         s.pending ? "等待接取确认" :
         residualRequest(net, q, party, tick) ? "上次请求尚未清除" :
         s.hasQuest() ? "已有任务" : s.questRoom ? "已在任务房" : !s.hall ? "未连接集会所" :
-        !follower.enabled() ? "未监听救援" : party.isHost() ? "可选择救援" :
-        !party.valid() ? "等待集会所确认" :
+        !follower.enabled() ? "未监听救援" :
+        party.isHost() ? (features.host ? "可选择救援" : "请手动响应救援") :
+        !features.follow ? "请手动接取" :
         state == Menu::Wait ? "等待窗口状态确认" : state == Menu::Back ? "有菜单开启" :
         checking ? "正在核对救援" : "空闲";
-    char text[256]{};
+    char text[384]{};
     auto hunt = party.isHost() ? leader.target() : follower.target();
     if (!hunt.valid()) hunt = followHunt();
     const auto now = tickMs();
@@ -218,12 +275,12 @@ void showStatus(const Party& party, Address net, Address q, Address manager, Ms 
             event.statusId, TOGETHER_VERSION,
             static_cast<unsigned long long>(now >= event.receivedAt ? now - event.receivedAt : 0), s.reason());
     reportReadiness(hunt, s, "hunter snapshot");
-    logLocalState(hunt, net, q, "status", 0);
+    if (features.follow && party.valid()) logLocalState(hunt, net, q, "status", 0);
     logObservation(hunt, tick, accepted);
     logMenuSnapshot(hunt, manager);
-    std::snprintf(text, sizeof(text), "[helpxdx-together] " TOGETHER_VERSION " %s，%s，%s。",
-                  follower.enabled() ? "已开启" : "已关闭", role, info);
-    purpleMessage(singleton(chat), text);
+    std::snprintf(text, sizeof(text), "[helpxdx-together] " TOGETHER_VERSION " %s，%s，%s。%s",
+                  follower.enabled() ? "已开启" : "已关闭", role, info, restrictions());
+    purpleMessage(localChat(), text);
 }
 
 std::optional<QuestRecord> readTarget(Id room, bool diagnose = false) {
@@ -456,6 +513,17 @@ bool confirm(const Party& party, Hunt hunt, Address net, Address q) {
     return ok;
 }
 
+// A call may fail either before the listener exists or after the game has
+// queued the join. In the latter case keep observing it. Never submit twice.
+bool submitOnce(const Party& party, Hunt hunt, Address net, Address q) {
+    __try { return confirm(party, hunt, net, q); }
+    __except (onFault(GetExceptionCode())) {
+        const bool pending = requestPending();
+        logHunt(hunt, "submit fault code=0x%08X pending=%d", GetExceptionCode(), pending);
+        return pending;
+    }
+}
+
 bool steamReady{};
 Steam::State lastSteamState{Steam::State::Ready};
 const char* connectionMessage(Steam::State state) {
@@ -481,7 +549,7 @@ struct StartupNotice {
     void update(Address playerObject, Address manager, Ms tick) {
         if (done) return;
         const auto window = at<Address>(manager, 0x13FD0);
-        const auto current = singleton(chat);
+        const auto current = localChat();
         if (!window || !current || !inTown()) {
             widget = 0;
             return;
@@ -506,6 +574,22 @@ bool frameSeen{};
 Party previousParty{};
 }
 
+void logCapabilities() noexcept {
+    logHunt({}, "capabilities host=%d follow=%d commands=%d notices=%d main=%d menus=%d reset=%d",
+            features.host, features.follow, features.commands, lastNotice.load(),
+            features.frames, features.keyboard, recoveryObservers);
+}
+
+bool handleChat(Address sender, const char* value) {
+    if (!sender || !value || sender != localChat()) return false;
+    const auto length = strnlen(value, 80);
+    if (length == 80) return false;
+    const auto cmd = parseCommand({value, length});
+    if (cmd == Command::Other) return false;
+    command(cmd);
+    return true;
+}
+
 void command(Command cmd) {
     if (cmd == Command::Off) cancelBack();
     Event event{cmd};
@@ -521,12 +605,18 @@ void command(Command cmd) {
                 event.statusId, TOGETHER_VERSION, t.wYear, t.wMonth, t.wDay,
                 t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
     }
+    // Log status receipt even when a frame callback cannot be installed.
+    if (!features.frames) {
+        logCapabilities();
+        purpleMessage(localChat(), "[helpxdx-together] " TOGETHER_VERSION " 主循环不可用，当前仅提供诊断。");
+        return;
+    }
     inbox.post(event);
 }
 
 void observeSelection(Address net, unsigned index) {
     ++manualSelections;
-    if (!net || net != singleton(network) || !inSession(net, 1) ||
+    if (!features.host || !net || net != singleton(network) || !inSession(net, 1) ||
         !fn<bool (*)(Address, unsigned)>(isLeader)(net, 1)) return;
     const auto count = at<unsigned>(net, 0x53890);
     const auto results = at<Address>(net, 0x538A0);
@@ -572,15 +662,15 @@ void update() {
         log("main update active");
     }
     if (!steamReady && tick >= retrySteam) {
+        retrySteam = tick + 5000;
         steamReady = steam.connect();
-        if (steamReady || !retrySteam || lastSteamState != steam.state()) {
+        if (steamReady || lastSteamState != steam.state()) {
             lastSteamState = steam.state();
             log(connectionMessage(lastSteamState));
         }
-        retrySteam = tick + 5000;
     }
     const auto hunter = pl ? at<Address>(pl, 0x50) : Address{};
-    const bool inGame = hunter && q && manager && singleton(chat);
+    const bool inGame = hunter && q && manager;
     if (!inGame) {
         observeMenus({}, 0, tick);
         if (previousInGame) {
@@ -609,12 +699,16 @@ void update() {
         previousParty = party;
     }
     auto now = party.valid() ? steam.now() : 0;
-    const auto watched = observeFollow(net, q, party, tick);
+    const auto watched = features.follow ? observeFollow(net, q, party, tick) : Notice::None;
     if (watched != Notice::None) message(watched, followHunt());
     Event event;
     while (inbox.pop(event)) {
         if (event.cmd == Command::Status) {
             showStatus(party, net, q, manager, tick, event);
+            continue;
+        }
+        if (!features.follow && (event.cmd == Command::Cancel || event.cmd == Command::Reset)) {
+            message(event.cmd == Command::Cancel ? Notice::CancelRefused : Notice::ResetRefused);
             continue;
         }
         if (event.cmd == Command::Cancel) {
@@ -649,7 +743,7 @@ void update() {
             if (!follower.enabled()) publish(party, now, tick, false, true);
             message(notice);
             log(follower.enabled() ? "enabled" : "disabled locally");
-        } else if (follower.enabled() && party.isHost() && event.hall == party.hall) {
+        } else if (features.host && follower.enabled() && party.isHost() && event.hall == party.hall) {
             const bool repeat = leader.matchesSelection(event.hunt);
             if (leader.target().valid() && !repeat)
                 publish(party, now, tick, false, true);
@@ -663,12 +757,13 @@ void update() {
     }
     startup.update(hunter, manager, tick);
     const auto chosen = leader.target();
-    observeHost(chosen, net, q, tick);
-    if (chosen.valid()) {
+    if (features.host) observeHost(chosen, net, q, tick);
+    if (features.host && chosen.valid()) {
         bool cancelled = at<int>(q, 0x54) != 1 || currentNumber(q) != chosen.number;
         publish(party, now, tick, standby(net, q, chosen), cancelled);
     }
 
+    if (!features.follow) return;
     const auto target = follower.target();
     const auto delayedBefore = joinDelayed();
     const auto pendingHunt = followHunt();
@@ -732,7 +827,8 @@ void update() {
     }
     if (follower.stage() == Stage::Submitted) {
         frame.joined = progress == JoinProgress::Ready;
-        frame.failed = progress == JoinProgress::Failed;
+        // Also release a submission interrupted before a listener was installed.
+        frame.failed = progress == JoinProgress::Failed || progress == JoinProgress::None;
         frame.delayed = progress == JoinProgress::Delayed;
         frame.panelMissing = progress == JoinProgress::Unconfirmed;
     }
@@ -839,7 +935,7 @@ void update() {
         ++lookup.backRequests;
         requestBack(lookup.resident, lookup.backTarget);
         break;
-    case Action::Join: follower.submitted(confirm(party, step.hunt, net, q)); break;
+    case Action::Join: follower.submitted(submitOnce(party, step.hunt, net, q)); break;
     default: break;
     }
     if (priorStage != Stage::Idle && follower.stage() == Stage::Idle) {

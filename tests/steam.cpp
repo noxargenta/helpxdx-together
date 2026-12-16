@@ -37,7 +37,7 @@ Id me{}, owner = host.owner;
 std::string data;
 std::string metadata;
 Id requested{};
-bool available = true;
+bool available = true, failContext{};
 int user, utils, matchmaking;
 unsigned contextCalls{}, getterCalls{};
 void* userPtr{&user};
@@ -51,7 +51,10 @@ FLAT void** SteamInternal_ContextInit(void* descriptor) {
     using namespace together::mhw;
     ++contextCalls;
     const auto offset = reinterpret_cast<Address>(descriptor) - base;
-    if (offset == steamUserContext) return &userPtr;
+    if (offset == steamUserContext) {
+        if (failContext) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+        return &userPtr;
+    }
     if (offset == steamUtilsContext) return &utilsPtr;
     CHECK(offset == steamMatchmakingContext);
     return &mmPtr;
@@ -121,6 +124,12 @@ int main() {
     mhw::set<mhw::Address>(mhw::base, mhw::steamUserContext, 0);
     CHECK(steam.connect() && subscriptions == 1);
     CHECK(contextCalls == 5 && getterCalls == 4);
+    // An alternative factory address and one failing context must not
+    // block working interfaces or duplicate callback subscriptions.
+    mhw::set(mhw::base, mhw::steamUserContext, mhw::base + 0x310000);
+    CHECK(steam.connect() && contextCalls == 8 && getterCalls == 4);
+    failContext = true;
+    CHECK(steam.connect() && contextCalls == 11 && getterCalls == 5 && subscriptions == 1);
     CHECK(steam.now() == now && steam.party(host.hall) == host);
     CHECK(steam.write(host, encode(notice)));
     CHECK(!steam.read(host));

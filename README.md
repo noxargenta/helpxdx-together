@@ -35,7 +35,7 @@
 1. 退出游戏，按 [Stracker's Loader 的说明](https://www.nexusmods.com/monsterhunterworld/mods/1982) 安装加载器及其依赖。无需另装 SafetyHook、Lua 或 QuestLoader。
 2. 下载 [helpxdx-together-V1.0.zip](https://github.com/noxargenta/helpxdx-together/releases/download/v1.0/helpxdx-together-V1.0.zip)。GitHub 的 **Source code** 压缩包供开发者使用。
 3. 在 Steam 库中右键游戏，选择「管理」→「浏览本地文件」。解压安装包，**将 `nativePC` 合并到有 `MonsterHunterWorld.exe` 的目录**。升级时只需覆盖同名 DLL。
-4. 进入据点后稍等几秒，右侧聊天栏应出现紫色开启提示。输入 `/helpxdx status` 可以确认版本和集会所身份。
+4. 进入据点后稍等几秒，右侧聊天栏应出现紫色开启提示。聊天指令可用时，输入 `/helpxdx status` 可以确认版本和集会所身份。没有提示时，先按下方常见问题查看日志。
 
 ```text
 Monster Hunter World/
@@ -93,7 +93,9 @@ Monster Hunter World/
 
 **没有紫色提示，或仍无法加入？**
 
-先核对 DLL 路径和前置，再输入一次 `/helpxdx status`。如需[反馈问题](https://github.com/noxargenta/helpxdx-together/issues/new)，请注明出错时间、双方身份和画面提示，附上双方 `nativePC\plugins\helpxdx-together.log` 中对应时段的记录。公开提交前请隐去个人信息，无需提供存档。
+先核对 DLL 路径和前置，再打开同目录下的 `helpxdx-together.log` 查看本次启动记录。V1.0.1 即使没能显示紫色提示，跟随也可能正常工作。查看 `capabilities` 一行，`host=1` 表示带队所需的回调已安装，`follow=1` 表示跟随所需的回调已安装。**如果 `commands=0`，请勿输入聊天指令，游戏可能将其公开发送。** 确认 `commands=1` 后可输入 `/helpxdx status` 检查状态。
+
+如需[反馈问题](https://github.com/noxargenta/helpxdx-together/issues/new)，请注明出错时间、双方身份和画面提示，附上双方 `nativePC\plugins\helpxdx-together.log` 中对应时段的记录。公开提交前请隐去个人信息，无需提供存档。
 
 **如何卸载？**
 
@@ -110,4 +112,4 @@ Monster Hunter World/
 
 ---
 
-[发行记录](https://github.com/noxargenta/helpxdx-together/releases) · [实现原理、构建方法与第三方许可](https://github.com/noxargenta/helpxdx-together/blob/v1.0/docs/implementation.md)
+[发行记录](https://github.com/noxargenta/helpxdx-together/releases) · [实现原理、构建方法与第三方许可](docs/implementation.md)

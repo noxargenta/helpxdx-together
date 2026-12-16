@@ -2,15 +2,12 @@
 
 #include "record.hpp"
 #include "steam.hpp"
-#include "version.hpp"
+#include "hooks.hpp"
 #include <atomic>
 
 namespace together::mhw {
 inline std::atomic<unsigned> departureEvents{}, cancelEvents{}, manualSelections{};
-inline bool recoveryObservers{};
 void log(const char* event, std::uint32_t code = 0) noexcept;
-void fault(std::uint32_t code) noexcept;
-bool running() noexcept;
 
 using MainUpdate = void (*)(Address);
 using ChatSend = void (*)(Address, const char*, int);
@@ -18,6 +15,8 @@ using JoinResult = bool (*)(Address, unsigned, unsigned);
 using RecordForUi = Address (*)(Address, int);
 
 void update();
+void logCapabilities() noexcept;
+bool handleChat(Address sender, const char* value);
 void command(Command cmd);
 void observeSelection(Address net, unsigned index);
 Address validationRecord(Address ui, int index) noexcept;

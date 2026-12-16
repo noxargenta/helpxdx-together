@@ -44,6 +44,39 @@ void shared(SafetyHookContext& context) {
     CHECK(context.rbx == reinterpret_cast<Address>(&frame));
     ++sharedCalls;
 }
+
+// Capture the fixture through its virtual call, including both hook sites.
+constexpr auto bodyOffset = mainBody - mainTick;
+using Snapshot = std::array<unsigned char, bodyOffset + 13>;
+Snapshot snapshot() {
+    Snapshot bytes{};
+    std::memcpy(bytes.data(), frameFixtureCode, bytes.size());
+    return bytes;
+}
+
+void checkTick(Tick tick, bool withPeer, bool withShared) {
+    const auto beforePeer = peerCalls, beforeShared = sharedCalls, beforeBody = bodyCalls;
+    CHECK(tick(&frame) == expectedValue);
+    CHECK(peerCalls == beforePeer + withPeer);
+    CHECK(sharedCalls == beforeShared + withShared);
+    CHECK(bodyCalls == beforeBody + 1);
+}
+
+void exerciseShared(Tick tick, bool withPeer) {
+    const auto saved = snapshot();
+    SafetyHookMid middle;
+    CHECK(prepareShared(middle, shared));
+    CHECK(!middle.enabled() && snapshot() == saved);
+    checkTick(tick, withPeer, false);
+
+    CHECK(middle.enable() && middle.enabled());
+    CHECK(!std::memcmp(frameFixtureCode, saved.data(), bodyOffset));
+    for (unsigned i = 0; i < 5; ++i) checkTick(tick, withPeer, true);
+
+    CHECK(middle.disable() && !middle.enabled());
+    CHECK(snapshot() == saved);
+    checkTick(tick, withPeer, false);
+}
 }
 
 int main() {
@@ -54,33 +87,22 @@ int main() {
     const auto start = reinterpret_cast<Address>(frameFixtureCode);
     base = start - mainTick;
     const auto tick = reinterpret_cast<Tick>(start);
-    CHECK(inspectMain() == MainPath::Original);
-    CHECK(!std::memcmp(frameFixtureCode + (mainBody - mainTick), mainBodyPattern.data(), mainBodyPattern.size()));
-    CHECK(tick(&frame) == expectedValue && bodyCalls == 1);
+    const auto initial = snapshot();
+    checkTick(tick, false, false);
+    exerciseShared(tick, false);
+    CHECK(snapshot() == initial);
 
-    SafetyHookMid middle;
-    CHECK(!prepareShared(middle, shared));
     auto entry = SafetyHookInline::create(tick, peer, SafetyHookInline::StartDisabled);
     CHECK(entry);
     original = entry->original<Tick>();
     CHECK(original && entry->enable());
-    CHECK(inspectMain() == MainPath::Shared);
-    std::array<unsigned char, mainBody - mainTick> saved{};
-    std::memcpy(saved.data(), frameFixtureCode, saved.size());
-    CHECK(prepareShared(middle, shared));
-    CHECK(!middle.enabled());
-    CHECK(middle.enable());
-    CHECK(!std::memcmp(frameFixtureCode, saved.data(), saved.size()));
-    CHECK(tick(&frame) == expectedValue);
-    CHECK(peerCalls == 1 && sharedCalls == 1 && bodyCalls == 2);
-
-    CHECK(middle.disable());
-    CHECK(inspectMain() == MainPath::Shared);
-    CHECK(tick(&frame) == expectedValue);
-    CHECK(peerCalls == 2 && sharedCalls == 1 && bodyCalls == 3);
+    const auto withPeer = snapshot();
+    CHECK(withPeer != initial);
+    exerciseShared(tick, true);
+    CHECK(snapshot() == withPeer);
+    checkTick(tick, true, false);
     CHECK(entry->disable());
-    CHECK(inspectMain() == MainPath::Original);
-    CHECK(tick(&frame) == expectedValue);
-    CHECK(peerCalls == 2 && sharedCalls == 1 && bodyCalls == 4);
-    std::puts("Shared frame hook preserved peer, original call and return value");
+    CHECK(snapshot() == initial);
+    checkTick(tick, false, false);
+    std::puts("One update per frame with and without a peer, both hook sites restored");
 }
