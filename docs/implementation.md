@@ -43,7 +43,7 @@
 
 日志与 DLL 同目录。首次写入时也检查旧日志。单文件上限为 10,000,000 字节。下一行将超限时，先保留最后 5,000,000 字节范围内的完整行。文件写入失败时插件继续运行。日志不会上传，不记录完整 Steam ID、完整房间号、普通聊天或存档正文。
 
-本次启动标记为 `helpxdx-together V1.0.3-Beta-Fix1 - loaded`。`capabilities` 中的 `host`、`follow`、`commands`、`main`、`menus` 和 `observers` 分别表示带队、跟随、指令、主循环、退出菜单和原版操作观察回调的安装情况。`notices` 的 −1 表示未尝试，0 表示仅记录日志，1 表示已提交本地提示。
+本次启动标记为 `helpxdx-together V1.1 - loaded`。`capabilities` 中的 `host`、`follow`、`commands`、`main`、`menus` 和 `observers` 分别表示带队、跟随、指令、主循环、退出菜单和原版操作观察回调的安装情况。`notices` 的 −1 表示未尝试，0 表示仅记录日志，1 表示已提交本地提示。
 
 输入 `/helpxdx status` 后，可按短编号 `sos` 和 `event` 对照两端记录。以下信息各自保留最近一次实际结果，尚未发生标为 `not_seen`。
 

@@ -1,4 +1,4 @@
-# helpxdx-together V1.0.3 Beta Fix 1 错误码
+# helpxdx-together V1.1 错误码
 
 在右侧本地聊天栏找到 HX 编号，在本页搜索即可。持续出现同一问题时，聊天栏会合并提示。输入 `/helpxdx status` 后，可在 DLL 同目录的日志中查阅最近一次查房、接取、进房和面板确认记录。若提示聊天指令不可用或日志显示 `commands=0`，请勿发送插件指令。
 
